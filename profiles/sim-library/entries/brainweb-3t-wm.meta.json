@@ -1,0 +1,26 @@
+{
+  "id": "brainweb-3t-wm",
+  "title": "BrainWeb wm at 3 T",
+  "source": {
+    "kind": "pulseos"
+  },
+  "references": [
+    {
+      "citation": "MRzero-Core 1.6.0, MRzeroCore/phantom/brainweb/brainweb_data.json: props[\"3\"] (T1, T2 at 3 T) and density (proton density relative to water)"
+    },
+    {
+      "citation": "T1 and T2 at 3 T per MRzero-Core brainweb_data_sources.txt: \"normal relaxation times at 3T\", value from the study with most participants",
+      "url": "https://mri-q.com/uploads/3/4/5/7/34572113/normal_relaxation_times_at_3t.pdf"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3,
+    "phantoms": [
+      "brainweb-axial"
+    ]
+  },
+  "notes": "Numbers copied unchanged from MRzero-Core 1.6.0 so MRzero results do not change: T1 0.83 s, T2 0.075 s, PD 0.7. The source file names no literature for the density values. MRzero's T2' and ADC for this tissue have no pulseq-cest field and are not carried here."
+}

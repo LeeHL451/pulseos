@@ -1,0 +1,13 @@
+# PulseOS parameter entry "tubes-3t-csf-like": vial "csf-like" of the tubes phantom at 3 T.
+# Not an upstream pulseq-cest file. Single water pool: water_pool.f is the proton density relative
+# to water (the MRzero engine reads PD from it), water_pool.t1 / t2 are T1 / T2 in seconds.
+water_pool: {
+  f: 1,
+  t1: 4.16,
+  t2: 1.65
+}
+b0: 3
+gamma: 267.5153
+b0_inhom: 0.0
+rel_b1: 1
+scale: 1

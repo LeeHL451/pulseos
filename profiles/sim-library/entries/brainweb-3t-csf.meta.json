@@ -1,0 +1,30 @@
+{
+  "id": "brainweb-3t-csf",
+  "title": "BrainWeb csf at 3 T",
+  "source": {
+    "kind": "pulseos"
+  },
+  "references": [
+    {
+      "citation": "MRzero-Core 1.6.0, MRzeroCore/phantom/brainweb/brainweb_data.json: props[\"3\"] (T1, T2 at 3 T) and density (proton density relative to water)"
+    },
+    {
+      "citation": "T1 and T2 at 3 T per MRzero-Core brainweb_data_sources.txt: \"normal relaxation times at 3T\", value from the study with most participants",
+      "url": "https://mri-q.com/uploads/3/4/5/7/34572113/normal_relaxation_times_at_3t.pdf"
+    },
+    {
+      "citation": "CSF T2 of 1650 ms, approximate, per MRzero-Core brainweb_data_sources.txt",
+      "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5973950/"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "csf"
+    ],
+    "fieldStrengthT": 3,
+    "phantoms": [
+      "brainweb-axial"
+    ]
+  },
+  "notes": "Numbers copied unchanged from MRzero-Core 1.6.0 so MRzero results do not change: T1 4.16 s, T2 1.65 s, PD 1. The source file names no literature for the density values. MRzero's T2' and ADC for this tissue have no pulseq-cest field and are not carried here."
+}

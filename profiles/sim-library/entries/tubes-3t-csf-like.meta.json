@@ -1,0 +1,25 @@
+{
+  "id": "tubes-3t-csf-like",
+  "title": "Tubes phantom vial csf-like at 3 T",
+  "source": {
+    "kind": "pulseos"
+  },
+  "references": [
+    {
+      "citation": "TUBES in sims/mrzero-mcp/src/mrzero_mcp/phantoms.py; its values equal MRzero-Core 1.6.0 brainweb_data.json \"csf\" at 3 T"
+    },
+    {
+      "citation": "MRzero-Core 1.6.0, MRzeroCore/phantom/brainweb/brainweb_data.json: props[\"3\"] (T1, T2 at 3 T) and density (proton density relative to water)"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "csf-like"
+    ],
+    "fieldStrengthT": 3,
+    "phantoms": [
+      "tubes"
+    ]
+  },
+  "notes": "Numbers copied unchanged from phantoms.py: T1 4.16 s, T2 1.65 s, PD 1. Same numbers as BrainWeb csf. Vial position and radius belong to the phantom, not to this entry."
+}
