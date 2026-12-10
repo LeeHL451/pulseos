@@ -167,3 +167,24 @@ def test_water_pool_given_as_rates_is_converted_to_times() -> None:
     assert (rates.pd, rates.t1, rates.t2) == (0.8, 2.0, 0.05)
     times = single(entry_yaml(f=0.8, t1=2.0, t2=0.05))
     assert run(single("water_pool: {f: 0.8, r1: 0.5, r2: 20}\nb0: 3\n")).stats["tissueMeans"] == run(times).stats["tissueMeans"]
+
+
+def test_a_3d_phantom_is_simulated_on_one_axial_slice() -> None:
+    from mrzero_mcp.phantoms import BRAINWEB_3D_SLICE_Z, PhantomMaps, axial_slice
+
+    shape = (4, 4, 10)
+    z = np.arange(10, dtype=np.float32).reshape(1, 1, 10) * np.ones(shape, np.float32)
+    volume = PhantomMaps(
+        id="cube", title="cube", description="", fov=(0.04, 0.04, 0.1), PD=np.ones(shape, np.float32), T1=z, T2=z, T2dash=z, D=z,
+        B0=z, B1=z[None], tissues={"a": np.ones(shape, np.float32)},
+    )
+    centre = axial_slice(volume, 0.0)
+    assert centre.PD.shape == (4, 4, 1) and centre.B1.shape == (1, 4, 4, 1)
+    assert float(centre.T1[0, 0, 0]) == 5 and centre.fov == (0.04, 0.04, 0.01)
+    assert float(axial_slice(volume, -0.05).T1[0, 0, 0]) == 0
+    assert float(axial_slice(volume, 0.049).T1[0, 0, 0]) == 9
+    assert float(axial_slice(volume).T1[0, 0, 0]) == int(np.floor(BRAINWEB_3D_SLICE_Z / 0.01 + 5))
+    with pytest.raises(ValueError, match="outside the phantom"):
+        axial_slice(volume, 0.06)
+    flat = axial_slice(centre, 0.04)
+    assert flat is centre

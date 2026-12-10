@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from mcp import ClientSession, McpError, types
 
-from conftest import OFFSETS, PARAMS, PARAMS_NO_AMIDE, cest_seq, key, session, voxel_params
+from conftest import OFFSETS, PARAMS, PARAMS_NO_AMIDE, cest_seq, key, session, small_brain, voxel_params
 
 
 def spectrum(out: Path, result_key: str) -> np.ndarray:
@@ -143,3 +143,40 @@ def test_mt_point_needs_an_offset_far_from_water(tmp_path: Path) -> None:
     assert "MT" not in {m["name"] for m in without["spectrum"]["markers"]}
     plain_z = np.fromfile(tmp_path / "out" / key("n") / "spectrum.f32", "<f4").reshape(3, 5)[1][0]
     assert markers["MT"]["z"] < plain_z - 0.01
+
+
+def test_brain_phantom_stores_a_spectrum_per_tissue_and_the_tissue_maps(tmp_path: Path, seq_text: str) -> None:
+    out = tmp_path / "out"
+    phantoms = small_brain(tmp_path / "phantoms")
+    water = (PARAMS_NO_AMIDE.replace("f: 1.0, t1: 1.3, t2: 0.075", "f: 0.5, t1: 4.0, t2: 2.0")
+             .replace("mt_pool: {f: 0.05, t1: 1.3, t2: 1.0e-5, k: 23, dw: 0, lineshape: Lorentzian}\n", ""))
+    entries = {"wm": PARAMS, "gm": PARAMS_NO_AMIDE, "csf": water, "vessels": water, "fat": water}
+    params = {"set": "brain", "hash": "sha256:" + "0" * 64, "tissues": {t: {"id": t, "yaml": y} for t, y in entries.items()}}
+
+    async def body(client: ClientSession):
+        listed = (await client.call_tool("list_phantoms", {})).structuredContent["phantoms"]
+        brain = await client.call_tool("simulate", {"seqText": seq_text, "seqHash": "h", "phantom": "brainweb-3d", "resultKey": key("brain"), "params": params})
+        missing = await client.call_tool("simulate", {"seqText": seq_text, "seqHash": "h", "phantom": "brainweb-3d", "resultKey": key("brain2"),
+                                                      "params": {**params, "tissues": {"wm": params["tissues"]["wm"]}}})
+        return listed, brain, missing
+
+    listed, brain, missing = anyio.run(session, out, body, phantoms)
+    assert [p["id"] for p in listed] == ["voxel", "brainweb-3d"]
+    assert listed[1]["dims"] == [6, 6, 2] and listed[1]["tissues"] == ["csf", "fat", "gm", "vessels", "wm"]
+    assert not brain.isError, brain.content
+    reply = brain.structuredContent
+    assert reply["spectrum"]["tissues"] == ["csf", "fat", "gm", "vessels", "wm"] and reply["spectrum"]["meanOf"] == ["gm", "wm"]
+    assert reply["parts"]["tissues"]["shape"] == [5, len(OFFSETS) - 1]
+    assert reply["parts"]["maps"]["shape"] == [5, 2, 6, 6]
+    folder = out / key("brain")
+    tissue_z = np.fromfile(folder / "tissues.f32", "<f4").reshape(5, -1)
+    maps = np.fromfile(folder / "maps.f32", "<f4").reshape(5, 2, 6, 6)
+    mean = spectrum(out, key("brain"))
+    offsets = mean[0]
+    apt = int(np.argmin(np.abs(offsets - 3.5)))
+    # wm has the amide pool, gm does not: wm is lower at +3.5 ppm. csf is stored with its PD (f = 0.5).
+    assert tissue_z[4, apt] < tissue_z[2, apt] - 0.005
+    assert maps[0].max() == 0.5 and maps[4, 0, 2, 2] == 1 and maps[4, 0, 0, 0] == 0
+    weights = maps[[2, 4]].reshape(2, -1).sum(axis=1)
+    np.testing.assert_allclose(mean[1], (weights[:, None] * tissue_z[[2, 4]]).sum(axis=0) / weights.sum(), rtol=1e-5)
+    assert missing.isError and "no entry for tissue(s) csf, fat, gm, vessels" in missing.content[0].text

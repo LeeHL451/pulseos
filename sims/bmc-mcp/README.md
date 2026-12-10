@@ -9,13 +9,13 @@ An MCP server (stdio) that simulates [pulseq-cest](https://pulseq-cest.github.io
 | Tool | Result |
 |---|---|
 | `engine_info` | Protocol, engine, versions (server, BMCTool, pypulseq), device (`cpu`), licenses. `engineVersion` names BMCTool and this server (`1.0.3+bmc-mcp.0.1.1`), because it is part of the result cache key. |
-| `list_phantoms` | `voxel`: one voxel whose pools come from the parameter set |
+| `list_phantoms` | `voxel`: one voxel whose pools come from the parameter set; `brainweb-3d` (once prepared): the BrainWeb head at 2 mm, as tissue fraction maps |
 | `simulate(seqText, seqHash, phantom, resultKey, params)` | Writes `spectrum.f32` and `meta.json` to `<out>/<resultKey>/`; returns `kind: "spectrum"`, the summary and timing |
 
 **Inputs.**
 
 - `seqText` is a pulseq-cest sequence: its `offsets_ppm` definition lists the saturation offsets, and it has one ADC event per offset. A sequence without `offsets_ppm` (an imaging sequence) is rejected with a message that says so.
-- `params` is the host's `SimParams` (`{set, hash, tissues}`, see `@pulseos/sim-protocol`). The voxel uses the `*` entry, or the set's only entry; a set naming several tissues is rejected. Each entry's `yaml` is in the pulseq-cest `sim-library` format: `water_pool`, `mt_pool`, `cest_pool`, `b0`, `gamma`, `b0_inhom`, `rel_b1`, `scale`, `reset_init_mag`, `max_pulse_samples`. The engine has no settings of its own; `settings` must be empty.
+- `params` is the host's `SimParams` (`{set, hash, tissues}`, see `@pulseos/sim-protocol`). The voxel uses the `*` entry, or the set's only entry; a set naming several tissues is rejected. `brainweb-3d` needs an entry (or `*`) for each of its tissues (gm, wm, csf, vessels, fat); the host's default set for it is `brainweb-cest-3t`. Each entry's `yaml` is in the pulseq-cest `sim-library` format: `water_pool`, `mt_pool`, `cest_pool`, `b0`, `gamma`, `b0_inhom`, `rel_b1`, `scale`, `reset_init_mag`, `max_pulse_samples`. The engine has no settings of its own; `settings` must be empty.
 
 **Output.** `spectrum.f32` is little-endian float32 with shape `[3, n]`, in acquisition order:
 
@@ -87,9 +87,14 @@ uv run --project sims/bmc-mcp pytest sims/bmc-mcp/tests       # or: pnpm run tes
 
 The tests write their own small CEST sequence with pypulseq and their own parameter set, then drive the server over real MCP stdio: the tool list, a Z-spectrum with progress per offset, the MTRasym an amide pool produces, input errors, and cancelling mid-run with the server still answering afterwards.
 
+## Phantoms
+
+`brainweb-3d` is BrainWeb subject 04 (https://brainweb.bic.mni.mcgill.ca/) at 2 mm isotropic, 108 x 108 x 90 voxels: the same grid and tissues as the MRzero engine's `brainweb-3d`. `bmc-mcp prepare-phantoms --phantoms <dir>` downloads it once (needs network) to `<dir>/brainweb-3d.npz`; the server reads `--phantoms`/`BMC_PHANTOMS` (default `~/.cache/bmc-mcp/phantoms`). The Docker image bakes it into `/opt/phantoms`, because the container runs without network. Without it the engine lists only `voxel`.
+
 ## Known limitations
 
 - **Pulsed saturation is slow.** Upstream `APTw_3T_001_2uT_36SincGauss_DC90_2s_braintumor` (36 shaped pulses per offset) took 169 s with the local server in review: 32 s reading the `.seq` and 136 s in the solver. It agrees with its upstream reference to 8.9e-5, so `validate_upstream.py --case` needs `--tolerance 1e-4` for it.
-- **One voxel.** There is no spatial phantom; B0 and B1 inhomogeneity are the single values in the parameter set.
+- **Tissues, not voxels, are simulated.** On `brainweb-3d` the engine runs one Bloch-McConnell simulation per distinct tissue entry and stores Z per tissue (`tissues.f32`, `[T, n]`) and the tissue fractions times each entry's `water_pool.f` (`maps.f32`, `[T, nz, ny, nx]`, about 21 MB per result). A voxel's spectrum is the weighted mix of its tissues' spectra, computed in the viewer. B0 and B1 inhomogeneity are the single values in each entry, not per-voxel maps, and partial-volume voxels mix spectra linearly rather than exchanging magnetisation.
+- **Fat is water.** The default set models fat and vessels as one water pool with their BrainWeb T1/T2; fat's own resonance near -3.4 ppm is not simulated.
 - **Readout is not simulated.** As in pulseq-cest, each ADC event samples Mz of the water pool; gradients other than z-spoilers are treated as delays.
 - **Spectral results only.** Sequences whose offsets are all equal (for example CEST-MRF schedules) run, but their result is still presented as a spectrum over those offsets.

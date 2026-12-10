@@ -9,7 +9,7 @@ An MCP server (stdio) that simulates Pulseq `.seq` files with [MRzero-Core](http
 | Tool | Result |
 |---|---|
 | `engine_info` | Protocol, engine, versions (server, MRzero-Core, torch), device, GPU name, license |
-| `list_phantoms` | `brainweb-axial` (once prepared) and `tubes`, with content hashes |
+| `list_phantoms` | `brainweb-3d` and `brainweb-axial` (once prepared) and `tubes`, with content hashes |
 | `simulate(seqText, seqHash, phantom, resultKey, settings?, params?)` | Writes `image.c64`, `kspace.c64`, `signal.c64` (interleaved complex64) and `meta.json` to `<out>/<resultKey>/`; returns metadata, stats and timing |
 
 **Settings.** All optional:
@@ -68,10 +68,11 @@ Cartesian data that is slightly off the grid (for example ramp sampling) is stil
 
 ## Phantoms
 
-All phantoms are 2D (one voxel in z, 3 mm):
+Phantoms:
 
 - **`tubes`**: six vials with distinct T1/T2 (fat-, WM-, GM- and CSF-like, long T2, short T2), 200 mm FOV, generated in code.
 - **`brainweb-axial`**: one 1 mm axial slice of BrainWeb subject 04 through the lateral ventricles. It uses the 3 T tissue values from MRzero's BrainWeb table and synthetic B0/B1 maps. `mrzero-mcp prepare-phantoms --phantoms <dir>` downloads it once (needs network). The Docker image bakes it into `/opt/phantoms` at build time, because the container runs without network. BrainWeb: https://brainweb.bic.mni.mcgill.ca/
+- **`brainweb-3d`** (the host's default phantom): the whole head of the same subject at 2 mm isotropic, 108 x 108 x 90 voxels, with 3D synthetic B0/B1 maps; prepared together with `brainweb-axial`. A 2D sequence is simulated on one 2 mm axial slice of it: setting `slice` (mm from the head centre, default +19.5 mm, the slice of `brainweb-axial`). 3D sequences are still rejected, as on every phantom.
 
 ## Run
 

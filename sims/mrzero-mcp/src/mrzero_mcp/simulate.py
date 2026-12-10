@@ -19,7 +19,7 @@ import numpy as np
 import torch
 
 from .params import ParamsError, apply_params, resolve_params
-from .phantoms import PhantomMaps
+from .phantoms import PhantomMaps, axial_slice
 
 MAX_RESOLUTION = 256
 
@@ -44,11 +44,13 @@ class Settings:
     noise: float = 0.0
     b0: bool = True
     b1: bool = True
+    #: Axial slice of a 3D phantom, in mm from its centre; None uses the phantom's default slice.
+    slice_mm: float | None = None
 
     @classmethod
     def parse(cls, raw: dict | None) -> "Settings":
         raw = raw or {}
-        known = {"resolution", "maxStates", "minStateMag", "minEmitted", "minLatent", "noise", "b0", "b1"}
+        known = {"resolution", "maxStates", "minStateMag", "minEmitted", "minLatent", "noise", "b0", "b1", "slice"}
         unknown = set(raw) - known
         if unknown:
             raise SimulationError(f"unknown settings: {', '.join(sorted(unknown))}")
@@ -61,6 +63,7 @@ class Settings:
             noise=float(raw.get("noise", 0.0)),
             b0=bool(raw.get("b0", True)),
             b1=bool(raw.get("b1", True)),
+            slice_mm=None if raw.get("slice") is None else float(raw["slice"]),
         )
         if s.resolution is not None and not (8 <= int(s.resolution) <= MAX_RESOLUTION):
             raise SimulationError(f"resolution must be between 8 and {MAX_RESOLUTION}")
@@ -187,6 +190,10 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
     import MRzeroCore as mr0
 
     warnings: list[str] = []
+    try:
+        phantom = axial_slice(phantom, None if settings.slice_mm is None else settings.slice_mm * 1e-3)
+    except ValueError as error:
+        raise SimulationError(str(error)) from error
     applied = None
     if params is not None:
         try:
