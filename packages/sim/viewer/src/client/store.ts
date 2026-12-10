@@ -1,5 +1,6 @@
 /** Per-session state of the Simulation page, shared by the page and the `[[sim:...]]` chips. */
-import type { SequenceModel } from '@pulseos/seq-protocol'
+import type { ParamSetInfo } from '@pulseos/sim-library'
+import type { SequenceModel, ShownSequenceChannel } from '@pulseos/seq-protocol'
 import { decodePart, type SimPart, type SimRunRecord } from '@pulseos/sim-protocol'
 import { SIM_CANCEL_PATH, SIM_CONNECT_PATH, SIM_RESULT_PATH, SIM_RUN_PATH, SIM_STATE_PATH, SHAPE_HEADER, type SimPanelState } from '../routes.ts'
 
@@ -19,8 +20,10 @@ export interface SimSnapshot {
   readonly pinnedRun: string | null
   readonly view: SimView
   readonly phase: boolean
-  /** Picker values; null means "latest" / the configured default. */
-  readonly pick: { rev: number | null; phantom: string | null; engine: string | null }
+  /** Revision the Sequence viewer shows; null until it has shown something. */
+  readonly viewerRev: number | null
+  /** { rev: number | null; phantom: string | null; engine: string | null; params: string | null }er values; null means the viewer's revision (else the latest) / the configured default. */
+  readonly pick: { rev: number | null; phantom: string | null; engine: string | null; params: string | null }
   readonly toast: string | null
   /** Bumped whenever a part or ADC name list finishes loading. */
   readonly loaded: number
@@ -28,7 +31,7 @@ export interface SimSnapshot {
 
 const INITIAL: SimSnapshot = {
   status: 'loading', error: null, state: null, pinnedRun: null, view: 'image', phase: false,
-  pick: { rev: null, phantom: null, engine: null }, toast: null, loaded: 0,
+  viewerRev: null, pick: { rev: null, phantom: null, engine: null, params: null }, toast: null, loaded: 0,
 }
 
 function api(path: string, params: Record<string, string | number>): string {
@@ -71,6 +74,38 @@ export function phantomChoices(state: SimPanelState, engine: string): { id: stri
   return ids.map(id => ({ id, title: id }))
 }
 
+/**
+ * The revision a simulation runs when the picker names none: the one the Sequence viewer shows,
+ * else the latest.
+ * @param snap - the snapshot.
+ * @returns the revision, or null before the first build.
+ */
+export function targetRev(snap: SimSnapshot): number | null {
+  return snap.pick.rev ?? snap.viewerRev ?? snap.state?.revisions.at(-1)?.rev ?? null
+}
+
+/**
+ * The set a simulation of a phantom uses when the picker names none.
+ * @param state - panel state.
+ * @param phantom - phantom ID.
+ * @returns the set ID, or undefined when the phantom has no default.
+ */
+export function defaultParams(state: SimPanelState, phantom: string): string | undefined {
+  return state.defaults.params[phantom]
+}
+
+/**
+ * Sets the params picker offers for a phantom: sets made for it first, then the implicit
+ * single-entry sets. Sets for other phantoms are left out.
+ * @param state - panel state.
+ * @param phantom - phantom ID.
+ * @returns the sets in picker order.
+ */
+export function paramChoices(state: SimPanelState, phantom: string): ParamSetInfo[] {
+  const fits = state.paramSets.filter(set => set.phantoms.length === 0 || set.phantoms.includes(phantom))
+  return [...fits.filter(set => !set.implicit), ...fits.filter(set => set.implicit)]
+}
+
 export class SimStore {
   private snapshot: SimSnapshot = INITIAL
   private readonly listeners = new Set<() => void>()
@@ -82,8 +117,24 @@ export class SimStore {
   private inflight: Promise<void> | undefined
   private expectUntil = 0
   private disposed = false
+  private unfollow: (() => void) | undefined
 
-  constructor(readonly sessionId: string) {}
+  /**
+   * @param sessionId - the session.
+   * @param viewer - the Sequence viewer's channel, read when needed because that plugin may load after this one.
+   */
+  constructor(readonly sessionId: string, private readonly viewer: () => ShownSequenceChannel | undefined = () => undefined) {
+    this.followViewer()
+  }
+
+  private followViewer(): void {
+    if (this.unfollow !== undefined) return
+    const channel = this.viewer()
+    if (channel === undefined) return
+    const read = () => { this.set({ viewerRev: channel.get(this.sessionId)?.rev ?? null }) }
+    this.unfollow = channel.subscribe((id) => { if (id === this.sessionId) read() })
+    read()
+  }
 
   getSnapshot = (): SimSnapshot => this.snapshot
   subscribe = (listener: () => void): (() => void) => {
@@ -99,6 +150,7 @@ export class SimStore {
 
   dispose(): void {
     this.disposed = true
+    this.unfollow?.()
     clearTimeout(this.refreshTimer)
     clearInterval(this.pollTimer)
     this.listeners.clear()
@@ -125,6 +177,7 @@ export class SimStore {
   }
 
   private async load(): Promise<void> {
+    this.followViewer()
     let state: SimPanelState
     try {
       const response = await fetch(api(SIM_STATE_PATH, { sessionId: this.sessionId }), { credentials: 'same-origin' })
@@ -220,9 +273,11 @@ export class SimStore {
   async simulate(overrides: Partial<SimSnapshot['pick']> = {}): Promise<void> {
     const pick = { ...this.snapshot.pick, ...overrides }
     const params: Record<string, string | number> = { sessionId: this.sessionId }
-    if (pick.rev !== null) params.rev = pick.rev
+    const rev = pick.rev ?? this.snapshot.viewerRev
+    if (rev !== null) params.rev = rev
     if (pick.phantom !== null) params.phantom = pick.phantom
     if (pick.engine !== null) params.engine = pick.engine
+    if (pick.params !== null) params.params = pick.params
     try {
       const response = await fetch(api(SIM_RUN_PATH, params), { method: 'POST', credentials: 'same-origin' })
       if (!response.ok) throw await failure(response)

@@ -9,6 +9,9 @@
  *   viewer's "Reference in chat" also uses;
  * - highlighting and click/hover handling for `[[...]]` tokens in assistant text.
  *
+ * - the `pulseosSeqShown` service: the revision and sequence name each session's viewer shows, for
+ *   the Simulation panel. This plugin is its only writer.
+ *
  * The viewer and chips follow DSH's active theme (`ctx.theme`); there is no separate switch.
  */
 import type { Context } from '@deepseek-ai/cordis'
@@ -21,7 +24,7 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { createElement } from 'react'
-import { findReferences, formatReference, NAVIGATE_RECORD, type NavigateRecord } from '@pulseos/seq-protocol'
+import { findReferences, formatReference, NAVIGATE_RECORD, SHOWN_SEQUENCE_SERVICE, type NavigateRecord, type ShownSequence, type ShownSequenceChannel } from '@pulseos/seq-protocol'
 import { Chip, chipLabel } from './Chip.tsx'
 import { startHighlights } from './highlights.ts'
 import { ViewerStore } from './store.ts'
@@ -83,21 +86,47 @@ interface SessionInputLike {
  */
 export function apply(ctx: Context): void {
   const stores = new Map<string, ViewerStore>()
+  const shown = new Map<string, ShownSequence>()
+  const shownListeners = new Set<(sessionId: string) => void>()
+  const channel: ShownSequenceChannel = {
+    get: sessionId => shown.get(sessionId),
+    subscribe(listener) {
+      shownListeners.add(listener)
+      return () => { shownListeners.delete(listener) }
+    },
+  }
+  ctx.provide(SHOWN_SEQUENCE_SERVICE, channel)
   const scheme = followHostTheme(ctx)
   const watched = new Map<string, () => void>()
+  const unpublish = new Map<string, () => void>()
   const autoOpened = new Set<string>()
   ctx.effect(() => () => {
     for (const stop of watched.values()) stop()
+    for (const stop of unpublish.values()) stop()
     for (const store of stores.values()) store.dispose()
     stores.clear()
     watched.clear()
+    unpublish.clear()
+    shown.clear()
   }, 'pulseos-viewer: stores')
+
+  const publish = (sessionId: string, store: ViewerStore) => {
+    const { shownRev, state } = store.getSnapshot()
+    const seq = state?.revisions.find(r => r.rev === shownRev)?.seq
+    if (shownRev === null || seq === undefined) return
+    const before = shown.get(sessionId)
+    if (before?.rev === shownRev && before.seq === seq) return
+    shown.set(sessionId, { rev: shownRev, seq })
+    for (const listener of shownListeners) listener(sessionId)
+  }
 
   const storeFor = (sessionId: string): ViewerStore => {
     let store = stores.get(sessionId)
     if (store === undefined) {
       store = new ViewerStore(sessionId)
       stores.set(sessionId, store)
+      const mine = store
+      unpublish.set(sessionId, store.subscribe(() => { publish(sessionId, mine) }))
     }
     watch(sessionId, store)
     return store

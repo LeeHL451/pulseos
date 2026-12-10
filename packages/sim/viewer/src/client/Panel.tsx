@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { SimRunRecord } from '@pulseos/sim-protocol'
 import type { SimPanelState } from '../routes.ts'
 import { DARK, LIGHT, linePeak, num, pixels, signalEnvelope, type Palette, type PixelMode } from './draw.ts'
-import { phantomChoices, shownRun, type ComplexArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
+import { defaultParams, paramChoices, phantomChoices, shownRun, targetRev, type ComplexArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
 import type { SchemeSource } from './theme.ts'
 import styles from './panel.module.css'
 
@@ -62,8 +62,11 @@ function timingText(timing: Record<string, number>): string {
 }
 
 function runLabel(run: SimRunRecord, state: SimPanelState): string {
-  return `r${run.rev} · ${run.phantom}${run.engine === state.defaults.engine ? '' : ` · ${run.engine}`}`
+  const set = run.params?.set
+  return `r${run.rev} · ${run.phantom}${set === undefined || set === defaultParams(state, run.phantom) ? '' : ` · ${set}`}${run.engine === state.defaults.engine ? '' : ` · ${run.engine}`}`
 }
+
+const SYNC_HINT = 'Not downloaded yet. Run `pnpm run sim-library:sync`, then reload.'
 
 export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
@@ -77,7 +80,7 @@ export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
 
   const state = snap.state
   const run = shownRun(snap)
-  const latestRev = state?.revisions.at(-1)?.rev ?? null
+  const wantedRev = state === null ? null : snap.viewerRev ?? state.revisions.at(-1)?.rev ?? null
   const job = state?.jobs.find(j => j.state === 'running') ?? state?.jobs[0] ?? null
   const engineId = snap.pick.engine ?? state?.defaults.engine ?? ''
   const engine = state?.engines.find(e => e.id === engineId) ?? null
@@ -114,15 +117,15 @@ export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
       )}
       {failure !== null && failure.error.kind !== 'unavailable' && (
         <div className={styles.bannerBad} role="alert" data-pulseos-sim-failed="">
-          <span>Simulation of r{failure.rev} on {failure.phantom} {failure.error.kind === 'cancelled' ? 'was cancelled' : `failed (${failure.error.kind})`}: {failure.error.message}</span>
-          <button type="button" className={styles.linkButton} onClick={() => { void store.simulate({ rev: failure.rev, phantom: failure.phantom, engine: failure.engine }) }}>Retry</button>
+          <span>Simulation of r{failure.rev} on {failure.phantom}{failure.params !== undefined && failure.params !== defaultParams(state!, failure.phantom) ? ` with ${failure.params}` : ''} {failure.error.kind === 'cancelled' ? 'was cancelled' : `failed (${failure.error.kind})`}: {failure.error.message}</span>
+          <button type="button" className={styles.linkButton} onClick={() => { void store.simulate({ rev: failure.rev, phantom: failure.phantom, engine: failure.engine, params: failure.params ?? null }) }}>Retry</button>
         </div>
       )}
-      {run !== null && latestRev !== null && run.rev < latestRev && job === null && (
+      {run !== null && wantedRev !== null && run.rev !== wantedRev && job === null && (
         <div className={styles.bannerInfo} data-pulseos-sim-stale="">
           <span className={styles.badge}>stale</span>
-          The sequence changed since this run (r{run.rev} → r{latestRev}).
-          <button type="button" className={styles.linkButton} onClick={() => { void store.simulate({ rev: latestRev, phantom: run.phantom, engine: run.engine }) }}>Simulate r{latestRev}</button>
+          {snap.viewerRev === null ? 'The sequence changed since this run' : 'The Sequence tab shows another revision than this run'} (r{run.rev} → r{wantedRev}).
+          <button type="button" className={styles.linkButton} onClick={() => { void store.simulate({ rev: wantedRev, phantom: run.phantom, engine: run.engine, params: run.params?.set ?? null }) }}>Simulate r{wantedRev}</button>
         </div>
       )}
       {state === null || run === null
@@ -138,32 +141,45 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
   const engineId = snap.pick.engine ?? state.defaults.engine
   const phantoms = phantomChoices(state, engineId)
   const phantom = snap.pick.phantom ?? state.defaults.phantom
+  const sets = paramChoices(state, phantom)
+  const params = snap.pick.params ?? defaultParams(state, phantom) ?? ''
   const engine = state.engines.find(e => e.id === engineId)
   const dot = engine?.status === 'ready' ? styles.ok : engine?.status === 'unavailable' ? styles.bad : engine?.status === 'starting' ? styles.chg : styles.faintDot
   return (
     <div className={styles.toolbar} role="toolbar" aria-label="Simulation toolbar">
       <label className={styles.chipBox}>
         rev
-        <select className={styles.select} aria-label="Revision" value={snap.pick.rev ?? 'latest'} disabled={latest === undefined}
-          onChange={(e) => { store.setPick({ rev: e.target.value === 'latest' ? null : Number(e.target.value) }) }}>
-          <option value="latest">{latest === undefined ? 'none' : `latest (r${latest.rev})`}</option>
+        <select className={styles.select} aria-label="Revision" value={snap.pick.rev ?? 'viewer'} disabled={latest === undefined}
+          onChange={(e) => { store.setPick({ rev: e.target.value === 'viewer' ? null : Number(e.target.value) }) }}>
+          <option value="viewer">{latest === undefined ? 'none' : snap.viewerRev === null ? `latest (r${latest.rev})` : `viewer (r${snap.viewerRev})`}</option>
           {state.revisions.toReversed().map(r => <option key={r.rev} value={r.rev}>r{r.rev} · {r.cause}</option>)}
         </select>
       </label>
       <label className={styles.chipBox}>
         phantom
-        <select className={styles.select} aria-label="Phantom" value={phantom} onChange={(e) => { store.setPick({ phantom: e.target.value }) }}>
+        <select className={styles.select} aria-label="Phantom" value={phantom} onChange={(e) => { store.setPick({ phantom: e.target.value, params: null }) }}>
           {phantoms.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+        </select>
+      </label>
+      <label className={styles.chipBox}>
+        params
+        <select className={styles.select} aria-label="Parameter set" value={params} onChange={(e) => { store.setPick({ params: e.target.value }) }}>
+          {params === '' && <option value="" disabled>choose a set</option>}
+          {sets.map(set => (
+            <option key={set.id} value={set.id} disabled={!set.available} title={set.available ? set.description : SYNC_HINT}>
+              {set.id === defaultParams(state, phantom) ? `${set.title} (default)` : set.title}
+            </option>
+          ))}
         </select>
       </label>
       <label className={styles.chipBox} title={engine?.info ? `${engine.info.title} ${engine.info.engineVersion} · ${engine.info.device}${engine.info.gpu ? ` (${engine.info.gpu})` : ''} · ${engine.info.license}` : `${engineId}: ${engine?.status ?? 'unknown'} (starts on the first simulation)`}>
         <span className={`${styles.dot} ${dot}`} aria-label={`engine ${engine?.status ?? 'unknown'}`} />
-        <select className={styles.select} aria-label="Engine" value={engineId} onChange={(e) => { store.setPick({ engine: e.target.value, phantom: null }) }}>
+        <select className={styles.select} aria-label="Engine" value={engineId} onChange={(e) => { store.setPick({ engine: e.target.value, phantom: null, params: null }) }}>
           {state.engines.map(e => <option key={e.id} value={e.id}>{e.id}{e.info ? ` ${e.info.device}` : ''}</option>)}
         </select>
       </label>
       <span className={styles.spacer} />
-      <button type="button" className={styles.primary} disabled={latest === undefined} onClick={() => { void store.simulate() }}
+      <button type="button" className={styles.primary} disabled={latest === undefined || params === ''} onClick={() => { void store.simulate() }}
         title={busy ? 'Queue another simulation' : 'Simulate the chosen revision'}>
         ▶ Simulate
       </button>
@@ -190,7 +206,7 @@ function EmptyState({ snap, store, running }: { snap: SimSnapshot; store: SimSto
       <div className={styles.muted}>Simulate the sequence on a digital phantom to see the image, k-space and ADC signal. Ask in chat, or:</div>
       {!running && (
         <button type="button" className={styles.primary} onClick={() => { void store.simulate() }}>
-          Simulate r{snap.pick.rev ?? latest.rev} on {snap.pick.phantom ?? state.defaults.phantom}
+          Simulate r{targetRev(snap) ?? latest.rev} on {snap.pick.phantom ?? state.defaults.phantom}
         </button>
       )}
     </div>
@@ -247,6 +263,9 @@ function Result({ run, state, snap, store, actions, palette }: { run: SimRunReco
         </table>
       )}
       <div className={styles.footer}>
+        <span title={run.params === undefined ? undefined : `${Object.entries(run.params.entries).map(([tissue, entry]) => `${tissue}: ${entry}`).join('\n')}`}>
+          {run.params === undefined ? 'parameters not recorded' : `params ${run.params.set}`}
+        </span>
         <span>{run.engine} {run.engineVersion} · {run.device}</span>
         <span>{run.cached ? 'from cache' : timingText(timing)}</span>
         <span>{run.grid.nx}×{run.grid.ny} · FOV {num(run.grid.fov[0] * 1e3)} mm · {run.stats.repetitions} TRs</span>

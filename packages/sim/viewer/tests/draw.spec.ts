@@ -1,7 +1,7 @@
 /** Pixel mapping and signal envelopes of the Simulation page. */
 import { describe, expect, it } from 'vitest'
 import { linePeak, num, pixels, signalEnvelope } from '../src/client/draw.ts'
-import { phantomChoices, shownRun, type ComplexArray, type SimSnapshot } from '../src/client/store.ts'
+import { paramChoices, phantomChoices, shownRun, targetRev, type ComplexArray, type SimSnapshot } from '../src/client/store.ts'
 import type { SimPanelState } from '../src/routes.ts'
 
 const array = (values: [number, number][], rows: number, cols: number): ComplexArray => ({ rows, cols, data: new Float32Array(values.flat()) })
@@ -40,6 +40,8 @@ describe('signal', () => {
   })
 })
 
+const set = (id: string, phantoms: string[], implicit: boolean) => ({ id, phantoms, implicit }) as SimPanelState['paramSets'][number]
+
 const run = (id: string, rev: number, phantom = 'tubes') => ({ id, rev, phantom, engine: 'mrzero' }) as SimPanelState['runs'][number]
 
 describe('store helpers', () => {
@@ -59,5 +61,18 @@ describe('store helpers', () => {
     expect(phantomChoices(state, 'mrzero').map(p => p.id)).toEqual(['brainweb-axial', 'tubes'])
     const listed = { ...state, engines: [{ ...state.engines[0]!, phantoms: [{ id: 'x', title: 'X' }, { id: 'broken', title: 'B' }] }] } as SimPanelState
     expect(phantomChoices(listed, 'mrzero')).toEqual([{ id: 'x', title: 'X' }])
+  })
+
+  it('simulates the revision the viewer shows, else the latest; an explicit pick wins', () => {
+    const withRevs = { ...state, revisions: [{ rev: 1, seq: 'gre2d', cause: '' }, { rev: 2, seq: 'gre2d', cause: '' }] } as SimPanelState
+    const snap = { state: withRevs, viewerRev: 1, pick: { rev: null } } as SimSnapshot
+    expect(targetRev(snap)).toBe(1)
+    expect(targetRev({ ...snap, viewerRev: null })).toBe(2)
+    expect(targetRev({ ...snap, pick: { ...snap.pick, rev: 2 } })).toBe(2)
+  })
+
+  it('offers sets for the phantom first, then single-entry sets, and none made for another phantom', () => {
+    const sets = { ...state, paramSets: [set('a', ['tubes'], false), set('e', [], true), set('b', ['brainweb-axial'], false), set('c', ['tubes'], false)] } as SimPanelState
+    expect(paramChoices(sets, 'tubes').map(s => s.id)).toEqual(['a', 'c', 'e'])
   })
 })
