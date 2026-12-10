@@ -84,6 +84,12 @@ importers:
         specifier: workspace:*
         version: link:../service
 
+  packages/sim/library:
+    dependencies:
+      '@pulseos/sim-protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/sim/protocol: {}
 
   packages/sim/service:
