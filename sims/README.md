@@ -4,7 +4,7 @@ Each directory is a standalone **MCP server** that implements the `pulseos.sim/1
 
 | Engine | Directory | License | Status |
 |---|---|---|---|
-| MRzero (PDG, PyTorch) | `mrzero-mcp/` | **AGPL-3.0-only** (its own `LICENSE`) | Docker image; local uv environment |
+| MRzero (PDG, PyTorch) | `mrzero-mcp/` | **AGPL-3.0-only** (its own `LICENSE`) | Docker image; local uv environment; takes `params` (pulseq-cest YAML, water pool only) |
 | KomaMRI.jl | `koma-mcp/` | MIT | planned (POS-15) |
 
 The MRzero server is AGPL because it imports MRzero-Core. Keeping it in its own directory, process and image is what lets the rest of PulseOS stay unaffected. If a hosted or distributed PulseOS ships this image, publish this directory's source with it.

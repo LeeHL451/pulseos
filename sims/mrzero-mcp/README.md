@@ -10,7 +10,7 @@ An MCP server (stdio) that simulates Pulseq `.seq` files with [MRzero-Core](http
 |---|---|
 | `engine_info` | Protocol, engine, versions (server, MRzero-Core, torch), device, GPU name, license |
 | `list_phantoms` | `brainweb-axial` (once prepared) and `tubes`, with content hashes |
-| `simulate(seqText, seqHash, phantom, resultKey, settings?)` | Writes `image.c64`, `kspace.c64`, `signal.c64` (interleaved complex64) and `meta.json` to `<out>/<resultKey>/`; returns metadata, stats and timing |
+| `simulate(seqText, seqHash, phantom, resultKey, settings?, params?)` | Writes `image.c64`, `kspace.c64`, `signal.c64` (interleaved complex64) and `meta.json` to `<out>/<resultKey>/`; returns metadata, stats and timing |
 
 **Settings.** All optional:
 
@@ -25,11 +25,45 @@ An MCP server (stdio) that simulates Pulseq `.seq` files with [MRzero-Core](http
 | `b0` | true | Use the phantom's B0 map |
 | `b1` | true | Use the phantom's B1 map |
 
+**Parameters (`params`).** Optional. Without it the phantom's own maps are used, so the server works standalone. With it, the tissue values come from pulseq-cest YAML (see `profiles/sim-library/README.md`):
+
+```
+params: { set: "tubes-3t", hash: "sha256:<hex>", tissues: { "<phantom tissue or *>": { id: "<entry id>", yaml: "<pulseq-cest text>" } } }
+```
+
+`*` covers every phantom tissue not named. Every phantom tissue needs an entry; entries for tissues the phantom lacks are ignored. The reply and `meta.json` gain `params: { set, hash, tissues: { <phantom tissue>: { entry, t1, t2, pd } } }`, the values applied. `phantom.hash` stays the geometry hash; the host keys its cache on `params.hash`.
+
+| YAML field | Applied as |
+|---|---|
+| `water_pool.f` | PD of the tissue (`scale` is not PD) |
+| `water_pool.t1`, `water_pool.t2` | T1, T2 in seconds |
+| `b0_inhom` [ppm] | uniform B0 offset: `b0_inhom * 1e-6 * b0[T] * gamma/(2 pi)` Hz, with `gamma` in rad/(s uT) (267.5153 is 42.5764 MHz/T) |
+| `rel_b1` | multiplies the B1 map |
+| `mt_pool`, `cest_pool` | ignored, with a warning naming the entry and its pool count |
+| `b0`, `gamma` | used for the B0 offset only |
+
+Maps are rebuilt from the phantom's tissue fraction maps: `PD = sum(pd_t * fraction_t)`, T1 and T2 are the PD-weighted means, and voxels without PD keep the phantom's values. T2' and D stay the phantom's. `b0_inhom` and `rel_b1` act on whole maps, so the entries in use must agree; otherwise the call fails naming the two entries. The `b0` setting set to false drops the whole B0 map, offset included. Bad YAML, a missing `water_pool`, or a non-positive `t1`, `t2` or `f` fails naming the entry and field. MRzero models the water pool only, so use the Bloch-McConnell engine for exchange effects.
+
 **Pipeline.** The `.seq` is parsed by MRzero. The Cartesian grid and FOV are inferred from the ADC trajectory. Then the PDG pre-pass and main pass run, and the image is reconstructed by a centred inverse FFT. That FFT equals MRzero's adjoint operator in magnitude, which `tests/test_simulate.py` checks; the adjoint itself is a dense DFT that does not fit 256² into 16 GB. Non-Cartesian trajectories fall back to the adjoint.
 
 **Progress and cancellation.** `notifications/progress` is sent once per sequence repetition, at most 10/s. Cancellation stops the simulation between repetitions. Jobs run one at a time per server.
 
-**Errors.** Errors in the input (unreadable `.seq`, non-Cartesian/2D, unknown phantom, bad settings) are returned as plain messages. Unexpected failures start with `engine error:`.
+**Errors.** Errors in the input (unreadable `.seq`, unsupported sequence, unknown phantom, bad settings or params) are returned as plain messages. Unexpected failures start with `engine error:`.
+
+**Sequences the engine rejects.** The engine reconstructs single-slice 2D Cartesian sequences. Each message says what was found:
+
+| Found | Message starts |
+|---|---|
+| Unreadable file, or a Pulseq version MRzero does not read (it reads 1.5) | `MRzero could not read the .seq file (it declares Pulseq version 1.6.0; MRzero reads 1.5): ...` |
+| No RF pulse | `the sequence has no RF pulse, so nothing is excited ...` |
+| No ADC | `the sequence has no ADC samples, so nothing is acquired to reconstruct` |
+| ADC events with different sample counts | `ADC readouts have different sample counts (32 samples x 10, 64 samples x 54); ...` |
+| Several kz planes (3D) | `the ADC trajectory covers 3 kz planes; ...` |
+| Readouts not along kx (radial, spiral, EPI, a single readout) | `the ADC trajectory is not a set of readout lines along kx: ...` |
+| More lines than distinct ky positions (several slices, averages, contrasts) | `the sequence acquires 32 readout lines at only 16 distinct ky positions; ...` |
+| Phantom wider than the sequence FOV (it would wrap around) | `phantom "tubes" fills 144 x 134 mm around the centre but the sequence's field of view is 100 x 100 mm; ...` |
+
+Cartesian data that is slightly off the grid (for example ramp sampling) is still reconstructed with the adjoint operator, with a warning. `tests/data/make_fixtures.py` regenerates the fixtures behind these tests.
 
 **stdout.** stdout carries only the MCP stream. At startup the server keeps the original descriptor for MCP and points fd 1 at stderr, so prints from MRzero (Python or Rust) go to stderr.
 
@@ -82,4 +116,4 @@ These are measured from the hardened container and reported by the engine; wall 
 uv run --project sims/mrzero-mcp pytest sims/mrzero-mcp/tests       # or: pnpm run test:sim
 ```
 
-The tests use the `tubes` phantom on the CPU. `tests/test_server.py` drives the server over real MCP stdio: the tool list, a simulation with progress, input errors, and cancelling mid-run with the server still answering afterwards.
+The tests use the `tubes` phantom on the CPU. The BrainWeb parameter test skips unless the slice is prepared (`MRZERO_PHANTOMS=<dir>` or the default cache). `tests/test_server.py` drives the server over real MCP stdio: the tool list, a simulation with progress, input errors, and cancelling mid-run with the server still answering afterwards.
