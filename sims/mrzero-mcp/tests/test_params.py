@@ -114,6 +114,8 @@ def test_uncovered_tissue_is_an_input_error() -> None:
     (entry_yaml(t2=-1), r'entry "bad": water_pool.t2 must be positive'),
     (entry_yaml(f=0), r'entry "bad": water_pool.f must be positive'),
     ("water_pool: {f: 1, t1: 1}\n", r'entry "bad": water_pool.t2 is missing'),
+    ("water_pool: {f: 1, t1: fast, t2: 0.1}\n", r'entry "bad": water_pool.t1 must be a number, got \'fast\''),
+    ("water_pool: {f: 1, r1: 0, r2: 10}\n", r'entry "bad": water_pool.r1 must be positive'),
 ])
 def test_bad_entries_name_the_entry_and_field(text: str, message: str) -> None:
     params = {"set": "s", "hash": HASH, "tissues": {"*": {"id": "bad", "yaml": text}}}
@@ -145,3 +147,23 @@ def test_exchange_pools_are_ignored_with_a_warning_naming_the_entry() -> None:
     assert len(warnings) == 1
     assert 'entry "uniform-entry" has 3 MT/CEST pools' in warnings[0] and "Bloch-McConnell" in warnings[0]
     assert run(library_params("tubes-3t")).warnings == []
+
+
+def single(text: str) -> dict:
+    return {"set": "s", "hash": HASH, "tissues": {"*": {"id": "entry", "yaml": text}}}
+
+
+def test_floats_written_without_a_dot_are_numbers() -> None:
+    """pulseq-cest files write `t2: 62e-3`; YAML 1.1 (PyYAML) reads that as a string."""
+    text = "water_pool: {\n  f: 1,\n  t1: 2.5,\n  t2: 71e-3, # a comment\n}\nb0: 3\ngamma: 267.5153\nb0_inhom: 1e-1\nrel_b1: 1\n"
+    applied = resolve_params(single(text), tubes())
+    tissue = applied.tissues["wm-like"]
+    assert (tissue.t1, tissue.t2, tissue.b0_inhom_ppm) == (2.5, 0.071, 0.1)
+    assert run(single(text)).params["tissues"]["wm-like"] == {"entry": "entry", "t1": 2.5, "t2": 0.071, "pd": 1.0}
+
+
+def test_water_pool_given_as_rates_is_converted_to_times() -> None:
+    rates = resolve_params(single("water_pool: {f: 0.8, r1: 0.5, r2: 20}\nb0: 3\n"), tubes()).tissues["wm-like"]
+    assert (rates.pd, rates.t1, rates.t2) == (0.8, 2.0, 0.05)
+    times = single(entry_yaml(f=0.8, t1=2.0, t2=0.05))
+    assert run(single("water_pool: {f: 0.8, r1: 0.5, r2: 20}\nb0: 3\n")).stats["tissueMeans"] == run(times).stats["tissueMeans"]

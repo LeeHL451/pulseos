@@ -5,12 +5,13 @@ parses the YAML once at the tool boundary into frozen :class:`TissueParams`, one
 :func:`apply_params` is a pure function from phantom maps to phantom maps.
 
 MRzero models the water pool only. ``water_pool.f`` is the proton density, ``t1``/``t2`` are in
-seconds. ``b0_inhom`` and ``rel_b1`` are per entry in the YAML format but global for MRzero's
+seconds (or ``r1``/``r2`` in 1/s). ``b0_inhom`` and ``rel_b1`` are per entry in the YAML format but global for MRzero's
 B0 and B1 maps, so entries must agree.
 """
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -20,6 +21,13 @@ import yaml
 from .phantoms import PhantomMaps
 
 DEFAULT_GAMMA = 267.5153  # rad / (s * uT), pulseq-cest's 1H value
+
+
+# PyYAML follows YAML 1.1, where a float needs a dot: it loads `62e-3` as a string. pulseq-cest
+# files use that form, and the pulseq-cest tools read it as a number.
+_YAML12_FLOAT = re.compile(r"^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$")
+# The pulseq-cest format gives a pool's relaxation as times (s) or as rates (1/s).
+_RELAXATION = (("t1", "r1"), ("t2", "r2"))
 
 
 class ParamsError(ValueError):
@@ -63,6 +71,8 @@ class ResolvedParams:
 
 
 def _number(entry: str, field: str, value: Any, *, positive: bool = False) -> float:
+    if isinstance(value, str) and _YAML12_FLOAT.match(value):
+        value = float(value)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ParamsError(f'entry "{entry}": {field} must be a number, got {value!r}')
     if positive and value <= 0:
@@ -80,11 +90,16 @@ def parse_entry(entry: str, text: str) -> TissueParams:
     water = doc.get("water_pool")
     if not isinstance(water, dict):
         raise ParamsError(f'entry "{entry}": water_pool is missing; MRzero needs it for f, t1 and t2')
-    values = {}
-    for key in ("f", "t1", "t2"):
-        if key not in water:
-            raise ParamsError(f'entry "{entry}": water_pool.{key} is missing')
-        values[key] = _number(entry, f"water_pool.{key}", water[key], positive=True)
+    if "f" not in water:
+        raise ParamsError(f'entry "{entry}": water_pool.f is missing')
+    values = {"f": _number(entry, "water_pool.f", water["f"], positive=True)}
+    for time, rate in _RELAXATION:
+        if time in water:
+            values[time] = _number(entry, f"water_pool.{time}", water[time], positive=True)
+        elif rate in water:
+            values[time] = 1 / _number(entry, f"water_pool.{rate}", water[rate], positive=True)
+        else:
+            raise ParamsError(f'entry "{entry}": water_pool.{time} is missing (give {time} in seconds or {rate} in 1/s)')
     cest = doc.get("cest_pool")
     extra = (1 if doc.get("mt_pool") else 0) + (len(cest) if isinstance(cest, dict) else 0)
     b0 = doc.get("b0")
