@@ -63,6 +63,22 @@ export interface SimSettings {
   b1?: boolean
 }
 
+/** One library entry as sent to an engine: the pulseq-cest YAML text, unchanged. */
+export interface ParamEntry {
+  id: string
+  yaml: string
+}
+
+/** A resolved parameter set: the tissue parameters an engine simulates with. */
+export interface SimParams {
+  /** Parameter-set ID. */
+  set: string
+  /** `sha256:<hex>` over the sorted [tissue, sha256(yaml)] pairs; not over IDs or titles. Part of the result cache key. */
+  hash: string
+  /** Tissue name, or `*` for every tissue not named. */
+  tissues: Record<string, ParamEntry>
+}
+
 /** `simulate` arguments. */
 export interface SimulateArgs {
   seqText: string
@@ -71,6 +87,8 @@ export interface SimulateArgs {
   /** 64 lowercase hex digits: the result directory name. */
   resultKey: string
   settings?: SimSettings
+  /** Tissue parameters; engines that take none ignore it. */
+  params?: SimParams
 }
 
 /** Names of the stored arrays. */
@@ -120,6 +138,7 @@ export interface SimulateReply {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/
+const PARAMS_HASH = /^sha256:[0-9a-f]{64}$/
 
 /**
  * Whether a string is a result key (64 lowercase hex digits).
@@ -157,6 +176,26 @@ export function parseSimulateReply(value: unknown): SimulateReply {
     warnings: [], timing: {}, device: 'unknown', phantomHash: '',
     ...value,
   } as unknown as SimulateReply
+}
+
+/**
+ * Check `simulate` parameters. Engines receive them over MCP, so they are input there.
+ * @param value - candidate `params` argument.
+ * @returns the parameters.
+ * @throws Error naming the first problem.
+ */
+export function parseSimParams(value: unknown): SimParams {
+  if (!isObject(value)) throw new Error('params must be an object')
+  const { set, hash, tissues } = value
+  if (typeof set !== 'string' || set === '') throw new Error('params.set must be a non-empty string')
+  if (typeof hash !== 'string' || !PARAMS_HASH.test(hash)) throw new Error('params.hash must be sha256:<64 hex digits>')
+  if (!isObject(tissues)) throw new Error('params.tissues must be an object')
+  for (const [tissue, entry] of Object.entries(tissues)) {
+    if (!isObject(entry) || typeof entry.id !== 'string' || typeof entry.yaml !== 'string') {
+      throw new Error(`params.tissues["${tissue}"] must have a string id and yaml`)
+    }
+  }
+  return value as unknown as SimParams
 }
 
 /**
