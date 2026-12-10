@@ -34,7 +34,7 @@ Engines are configured by ID under `engines`. Each one is a process the service 
 |---|---|
 | `docker` (default) | `docker run -i --rm` with `--network none`, `--read-only`, a tmpfs `/tmp`, `--cap-drop ALL`, `no-new-privileges`, `--user <host uid:gid>` (never root), `--pids-limit`, `--memory`, and one writable mount: `dataDir/sim` → `/data`. `gpu: N` adds `--gpus device=N`; `gpu: null` runs on the CPU. |
 | `local` | `command` plus `--out <dataDir/sim> --device <device>`, e.g. the `sims/mrzero-mcp` uv environment without Docker. |
-| `fake` | `src/fake-engine.ts`: a real MCP server over stdio that draws analytic vials, and returns an analytic Z-spectrum for its `voxel` phantom. Used by tests and CI. Its brightness depends on the sequence and parameter-set hashes, and it reports the T1, T2 and PD it reads from each tissue's `water_pool`. |
+| `fake` | `src/fake-engine.ts`: a real MCP server over stdio that draws analytic vials, and returns an analytic Z-spectrum for its `voxel` phantom, and per-tissue spectra with tissue maps for its 3D `brain-cest` phantom. Used by tests and CI. Its brightness depends on the sequence and parameter-set hashes, and it reports the T1, T2 and PD it reads from each tissue's `water_pool`. |
 
 The service creates `dataDir/sim` before it starts an engine, because Docker would otherwise create a missing mount source owned by root. Running Docker means the user running pulseos can effectively act as root on the host; rootless Docker avoids that.
 
@@ -44,8 +44,8 @@ The service creates `dataDir/sim` before it starts an engine, because Docker wou
 |---|---|
 | `dataDir` | `<repo>/.pulseos-data` (results in `dataDir/sim`) |
 | `engines` | `{ mrzero: {}, bmc: {} }`; see the engine defaults below |
-| `defaultEngine` / `defaultPhantom` | `mrzero` / `brainweb-axial` (an engine's own `defaultPhantom` wins) |
-| `defaultParams` | `{ brainweb-axial: brainweb-3t, tubes: tubes-3t, voxel: WM_3T_default_7pool_bmsim }`: the set per phantom when a request names none |
+| `defaultEngine` / `defaultPhantom` | `mrzero` / `brainweb-3d` (an engine's own `defaultPhantom` wins) |
+| `defaultParams` | `{ brainweb-3d: brainweb-3t, bmc/brainweb-3d: brainweb-cest-3t, brainweb-axial: brainweb-3t, tubes: tubes-3t, voxel: WM_3T_default_7pool_bmsim }`: the set when a request names none, by `<engine>/<phantom>` first, then by phantom |
 | `libraryDir` | `profiles/sim-library`; upstream YAML is read from `<dataDir>/sim-library` |
 | `timeoutMs` | 600000 |
 | `connectTimeoutMs` | 180000 (Docker start plus torch import) |
@@ -61,9 +61,9 @@ An engine's fields default by its ID (`resolveEngine`); a configured field overr
 | `memory` | `16g` | `2g` |
 | `command` (`local`) | `sims/mrzero-mcp/.venv/bin/mrzero-mcp serve` | `sims/bmc-mcp/.venv/bin/bmc-mcp serve` |
 | `device` (`local`) | `auto` | `auto` (the engine runs on the CPU) |
-| `defaultPhantom` | `null`: the service's `defaultPhantom` | `voxel` |
+| `defaultPhantom` | `null`: the service's `defaultPhantom` | `brainweb-3d` |
 
-The parameter set of a request that names none comes from `defaultParams` by phantom, not from the engine: the `bmc` engine's `voxel` uses `WM_3T_default_7pool_bmsim`, an upstream entry that `pnpm run sim-library:sync` fetches.
+The parameter set of a request that names none comes from `defaultParams`: `bmc` on `brainweb-3d` uses `brainweb-cest-3t` (CEST pools for gm, wm and csf), mrzero on it `brainweb-3t`, and `bmc` on `voxel` `WM_3T_default_7pool_bmsim`. The upstream entries need `pnpm run sim-library:sync`.
 
 For example, a CPU-only machine without Docker would add this patch:
 

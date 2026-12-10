@@ -36,7 +36,7 @@ describe('launchSpec', () => {
 describe('resolveEngine', () => {
   it('gives an unknown engine the MRzero defaults and the bmc engine its own image, CPU and phantom', () => {
     expect(resolveEngine('mrzero', {})).toMatchObject({ launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 0, defaultPhantom: null })
-    expect(resolveEngine('bmc', {})).toMatchObject({ launcher: 'docker', image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'voxel' })
+    expect(resolveEngine('bmc', {})).toMatchObject({ launcher: 'docker', image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'brainweb-3d' })
     expect(resolveEngine('bmc', {}).command.join(' ')).toMatch(/sims\/bmc-mcp\/\.venv\/bin\/bmc-mcp serve$/)
   })
 

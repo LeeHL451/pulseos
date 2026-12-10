@@ -1,0 +1,15 @@
+{
+  "id": "brainweb-cest-3t",
+  "title": "BrainWeb tissues with CEST pools at 3 T",
+  "description": "Bloch-McConnell pools for the BrainWeb tissues at 3 T: gray matter, white matter and CSF from Wang et al. (pulseq-cest-library, Wang_3T); vessels and fat as a single water pool with their BrainWeb T1/T2 (fat's own resonance is not modelled). Needs `pnpm run sim-library:sync`.",
+  "phantoms": [
+    "brainweb-3d"
+  ],
+  "tissues": {
+    "gm": "Wang_3T--GM_3T_001_bmsim",
+    "wm": "Wang_3T--WM_3T_001_bmsim",
+    "csf": "Wang_3T--CSF_3T_001_bmsim",
+    "vessels": "brainweb-3t-vessels",
+    "fat": "brainweb-3t-fat"
+  }
+}

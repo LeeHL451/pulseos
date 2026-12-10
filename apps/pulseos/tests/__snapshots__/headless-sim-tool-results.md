@@ -47,7 +47,7 @@ Largest contrast: fat-like/csf-like = 6.07.
 Compared with r2 on the same phantom: fat-like 0.747 -> 0.971 (+30%), wm-like 0.487 -> 0.633 (+30%), short-T2 0.412 -> 0.536 (+30%), long-T2 0.357 -> 0.464 (+30%), gm-like 0.281 -> 0.365 (+30%), csf-like 0.123 -> 0.16 (+30%).
 
 ## sim_run (error)
-Error: the fake engine has no phantom "nope"; phantoms: tubes, brainweb-axial, broken, voxel.
+Error: the fake engine has no phantom "nope"; phantoms: tubes, brainweb-axial, broken, voxel, brain-cest.
 
 ## sim_summary
 Simulation [[sim:r2/tubes]]: r2 (gre2d) on phantom tubes with fake 1, cpu, 64 ms.

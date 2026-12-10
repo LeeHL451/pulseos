@@ -29,11 +29,20 @@ const VIALS = [
   { x: -0.25, y: -0.22, t1: 0.4 }, { x: 0, y: -0.22, t1: 0.8 }, { x: 0.25, y: -0.22, t1: 1.6 },
   { x: -0.25, y: 0.22, t1: 1.2 }, { x: 0, y: 0.22, t1: 1 }, { x: 0.25, y: 0.22, t1: 4 },
 ]
+/** Grid of the fake 3D brain: wm inside r < 0.25, gm to 0.4, csf to 0.5 (fractions of the FOV), the same in every slice. */
+const BRAIN = { n: 12, nz: 4 }
+
+function brainTissue(x: number, y: number): number {
+  const r = Math.hypot((x + 0.5) / BRAIN.n - 0.5, (y + 0.5) / BRAIN.n - 0.5)
+  return r < 0.25 ? 2 : r < 0.4 ? 1 : r < 0.5 ? 0 : -1
+}
+
 const PHANTOMS = [
   { id: 'tubes', title: 'Fake vials', description: 'Six analytic vials (fake engine).', dims: [64, 64, 1], fov: [0.2, 0.2, 0.003], tissues: ['fat-like', 'wm-like', 'gm-like', 'long-T2', 'short-T2', 'csf-like'], hash: 'sha256:fake-tubes-1' },
   { id: 'brainweb-axial', title: 'Fake brain', description: 'Stand-in for the BrainWeb slice (fake engine).', dims: [64, 64, 1], fov: [0.2, 0.2, 0.003], tissues: ['gm', 'wm', 'csf', 'vessels', 'fat'], hash: 'sha256:fake-brain-1' },
   { id: 'broken', title: 'Broken', description: 'Always fails (test hook).', dims: [1, 1, 1], fov: [0.2, 0.2, 0.003], tissues: [], hash: 'sha256:fake-broken-1' },
   { id: 'voxel', title: 'Fake voxel', description: 'One voxel with an analytic Z-spectrum (fake engine).', dims: [1, 1, 1], fov: [0, 0, 0], tissues: [], hash: 'sha256:fake-voxel-1' },
+  { id: 'brain-cest', title: 'Fake 3D brain', description: 'Nested shells of wm, gm and csf with one analytic Z-spectrum per tissue (fake engine).', dims: [BRAIN.n, BRAIN.n, BRAIN.nz], fov: [0.2, 0.2, 0.08], tissues: ['csf', 'gm', 'wm'], hash: 'sha256:fake-brain-cest-1' },
 ]
 
 const lorentzian = (ppm: number, centre: number, width: number) => 1 / (1 + ((ppm - centre) / (width / 2)) ** 2)
@@ -99,11 +108,23 @@ function createServer(): McpServer {
     if (!PHANTOMS.some(p => p.id === args.phantom)) return text(`unknown phantom "${args.phantom}"`, true)
     const layout = adcLayout(args.seqText)
     if (layout === undefined) return text('the sequence has no [ADC] section', true)
-    if (args.phantom === 'voxel') {
-      if (args.params === undefined) return text('the fake engine needs a parameter set for the voxel phantom', true)
+    if (args.phantom === 'voxel' || args.phantom === 'brain-cest') {
+      if (args.params === undefined) return text(`the fake engine needs a parameter set for the ${args.phantom} phantom`, true)
       const offsets = spectrumOffsets(args.seqText)
-      const amide = 0.02 + 0.08 * hashUnit(args.params.hash)
-      const zOf = (ppm: number) => 1 - 0.95 * lorentzian(ppm, 0, 2.4) - amide * lorentzian(ppm, 3.5, 1)
+      const brain = args.phantom === 'brain-cest'
+      const names = ['csf', 'gm', 'wm']
+      // Per tissue: the amide depth follows its entry's YAML; csf has none. The voxel uses the set's hash.
+      const amideOf = (tissue: string) => {
+        const entry = args.params!.tissues[tissue] ?? args.params!.tissues['*']
+        return tissue === 'csf' ? 0 : 0.02 + 0.08 * hashUnit(entry === undefined ? args.params!.hash : entry.yaml + tissue)
+      }
+      const tissueZ = (amide: number) => (ppm: number) => 1 - 0.95 * lorentzian(ppm, 0, 2.4) - amide * lorentzian(ppm, 3.5, 1)
+      // The reported spectrum of the brain is the gm/wm mean by voxel count; the voxel is its one tissue.
+      const counts = [0, 0, 0]
+      for (let y = 0; y < BRAIN.n; y++) for (let x = 0; x < BRAIN.n; x++) { const t = brainTissue(x, y); if (t >= 0) counts[t]! += BRAIN.nz }
+      const zOf = brain
+        ? (ppm: number) => (counts[1]! * tissueZ(amideOf('gm'))(ppm) + counts[2]! * tissueZ(amideOf('wm'))(ppm)) / (counts[1]! + counts[2]!)
+        : tissueZ(0.02 + 0.08 * hashUnit(args.params.hash))
       const n = offsets.length
       const spectrum = new Float32Array(3 * n)
       for (const [i, ppm] of offsets.entries()) {
@@ -125,19 +146,38 @@ function createServer(): McpServer {
       const point = (ppm: number) => ({ ppm, z: zOf(ppm), mtrAsym: ppm >= 0 && offsets.includes(-ppm) ? zOf(-ppm) - zOf(ppm) : null })
       const lowest = offsets.reduce((best, ppm) => (zOf(ppm) < zOf(best) ? ppm : best))
       const reply = {
-        resultKey: args.resultKey, kind: 'spectrum', parts: { spectrum: { file: 'spectrum.f32', shape: [3, n], dtype: 'float32' } },
+        resultKey: args.resultKey, kind: 'spectrum', parts: {
+          spectrum: { file: 'spectrum.f32', shape: [3, n], dtype: 'float32' },
+          ...(brain ? { tissues: { file: 'tissues.f32', shape: [3, n], dtype: 'float32' }, maps: { file: 'maps.f32', shape: [3, BRAIN.nz, BRAIN.n, BRAIN.n], dtype: 'float32' } } : {}),
+        },
         spectrum: {
           points: n, offsetRange: [Math.min(...offsets), Math.max(...offsets)], m0: null, m0Scans: 0, min: { ppm: lowest, z: zOf(lowest) },
           markers: [{ name: 'APT', target: 3.5 }, { name: 'NOE', target: -3.5 }].filter(m => offsets.includes(m.target)).map(m => ({ name: m.name, ...point(m.target) })),
           mtrAsymPeak: offsets.includes(3.5) && offsets.includes(-3.5) ? { ppm: 3.5, mtrAsym: zOf(-3.5) - zOf(3.5) } : null,
           pools: ['water', 'amide'], b0: 3,
+          ...(brain ? { tissues: names, meanOf: ['gm', 'wm'] } : {}),
         },
-        timing: { simulateMs: n * DELAY_MS }, warnings: [], device: 'cpu', phantomHash: 'sha256:fake-voxel-1',
+        timing: { simulateMs: n * DELAY_MS }, warnings: [], device: 'cpu', phantomHash: brain ? 'sha256:fake-brain-cest-1' : 'sha256:fake-voxel-1',
       }
       const target = join(OUT, args.resultKey)
       const staging = `${target}.${process.pid}.tmp`
       await mkdir(staging, { recursive: true })
       await writeFile(join(staging, 'spectrum.f32'), spectrum)
+      if (brain) {
+        const tissues = new Float32Array(names.length * n)
+        names.forEach((tissue, t) => offsets.forEach((ppm, i) => { tissues[t * n + i] = tissueZ(amideOf(tissue))(ppm) }))
+        const maps = new Float32Array(names.length * BRAIN.nz * BRAIN.n * BRAIN.n)
+        for (let k = 0; k < BRAIN.nz; k++) {
+          for (let y = 0; y < BRAIN.n; y++) {
+            for (let x = 0; x < BRAIN.n; x++) {
+              const t = brainTissue(x, y)
+              if (t >= 0) maps[((t * BRAIN.nz + k) * BRAIN.n + y) * BRAIN.n + x] = 1
+            }
+          }
+        }
+        await writeFile(join(staging, 'tissues.f32'), tissues)
+        await writeFile(join(staging, 'maps.f32'), maps)
+      }
       await writeFile(join(staging, 'meta.json'), JSON.stringify({ protocol: 'pulseos.sim/1', ...reply }))
       await rename(staging, target).catch(() => undefined)
       return { ...text(JSON.stringify({ resultKey: args.resultKey })), structuredContent: reply }

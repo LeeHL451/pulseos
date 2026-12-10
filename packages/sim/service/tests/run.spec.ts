@@ -45,7 +45,10 @@ beforeAll(async () => {
     seqPath: (r: RevisionRecord) => files.get(r)!,
   })
   ctx.provide('sessionProjections', { register: () => Promise.resolve({ stateOf: () => ({ runs: [], lastFailure: null }) }) })
-  await ctx.plugin(PulseSimService, { dataDir, defaultEngine: 'fake', engines: { fake: { launcher: 'fake', fakeDelayMs: 0 } as EngineConfig }, idleShutdownMs: 0 })
+  await ctx.plugin(PulseSimService, {
+    dataDir, defaultEngine: 'fake',
+    defaultParams: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t', 'brain-cest': 'brainweb-3t-csf', 'fake/brain-cest': 'brainweb-3t' },
+    engines: { fake: { launcher: 'fake', fakeDelayMs: 0 } as EngineConfig }, idleShutdownMs: 0 })
   sim = ctx.pulseSim
 }, 30_000)
 
@@ -146,6 +149,20 @@ describe('failures name their cause', () => {
   it('an engine failure says which engine failed on which revision', async () => {
     const failed = await failure({ phantom: 'broken', params: 'brainweb-3t-gm' })
     expect(failed.error.message).toBe('the fake engine failed on r1 (gre2d): engine error: the fake engine failed on purpose')
+  })
+})
+
+describe('a spectral run on a 3D phantom', () => {
+  it('takes the <engine>/<phantom> default over the phantom default and stores Z per tissue with the tissue maps', async () => {
+    const brain = await succeeded({ phantom: 'brain-cest' })
+    expect(brain.params?.set).toBe('brainweb-3t')
+    if (brain.kind !== 'spectrum') throw new Error('expected a spectrum run')
+    expect(brain.spectrum).toMatchObject({ tissues: ['csf', 'gm', 'wm'], meanOf: ['gm', 'wm'] })
+    const { parts } = await sim.result(brain.resultKey)
+    expect(parts.tissues?.shape).toEqual([3, 17])
+    expect(parts.maps?.shape).toEqual([3, 4, 12, 12])
+    const maps = await sim.part(brain.resultKey, 'maps')
+    expect(maps.bytes.byteLength).toBe(3 * 4 * 12 * 12 * 4)
   })
 })
 

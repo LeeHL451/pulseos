@@ -65,6 +65,8 @@ export interface SimSettings {
   /** Use the phantom's B0 / B1 maps. */
   b0?: boolean
   b1?: boolean
+  /** Axial slice of a 3D phantom for a 2D sequence, in mm from the phantom's centre (MRzero). */
+  slice?: number
 }
 
 /** One library entry as sent to an engine: the pulseq-cest YAML text, unchanged. */
@@ -99,12 +101,15 @@ export interface SimulateArgs {
 export type ImagePart = 'signal' | 'kspace' | 'image'
 export const IMAGE_PARTS: readonly ImagePart[] = ['image', 'kspace', 'signal']
 /**
- * The stored array of a spectrum result: float32 `[3, n]` with rows offset (ppm), Z = Mz / M0 and
- * MTRasym (NaN where the mirrored offset was not measured), in acquisition order.
+ * Stored arrays of a spectrum result, all float32. `spectrum` is `[3, n]` with rows offset (ppm),
+ * Z = Mz / M0 and MTRasym (NaN where the mirrored offset was not measured), in acquisition order.
+ * A phantom with tissue maps adds `tissues`, Z per tissue `[T, n]` (same offsets), and `maps`, the
+ * proton-density-weighted tissue fractions `[T, nz, ny, nx]`; tissues in `SpectrumStats.tissues`
+ * order. A voxel's Z is sum_t(maps[t] * tissues[t]) / sum_t(maps[t]).
  */
-export type SpectrumPart = 'spectrum'
+export type SpectrumPart = 'spectrum' | 'tissues' | 'maps'
 export type SimPart = ImagePart | SpectrumPart
-export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum']
+export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum', 'tissues', 'maps']
 
 /** Bytes per element of each stored element type. */
 export const DTYPE_BYTES = { complex64: 8, float32: 4 } as const
@@ -169,6 +174,10 @@ export interface SpectrumStats {
   pools: string[]
   /** Field strength of the parameter set in tesla. */
   b0: number
+  /** Phantoms with tissue maps: the tissue order of the `tissues` and `maps` parts. */
+  tissues?: string[]
+  /** Phantoms with tissue maps: the tissues whose voxels make up the reported spectrum. */
+  meanOf?: string[]
 }
 
 interface ReplyCommon {
@@ -192,7 +201,7 @@ export interface ImageReply extends ReplyCommon {
 /** `simulate` result of a spectral engine. */
 export interface SpectrumReply extends ReplyCommon {
   kind: 'spectrum'
-  parts: Record<SpectrumPart, PartInfo>
+  parts: { spectrum: PartInfo; tissues?: PartInfo; maps?: PartInfo }
   spectrum: SpectrumStats
 }
 
@@ -234,6 +243,13 @@ export function parseSimulateReply(value: unknown): SimulateReply {
     if (!isObject(spectrum) || typeof spectrum.points !== 'number' || !isObject(spectrum.min) || !Array.isArray(spectrum.markers)) throw new Error('simulate returned no valid spectrum summary')
     const shape = (parts.spectrum as PartInfo).shape
     if (shape.length !== 2 || shape[0] !== 3 || shape[1] !== spectrum.points) throw new Error('simulate returned a spectrum part that does not match its summary')
+    if (parts.tissues !== undefined || parts.maps !== undefined) {
+      const names = spectrum.tissues
+      if (!Array.isArray(names) || !isPartInfo(parts.tissues) || !isPartInfo(parts.maps)) throw new Error('simulate returned tissue parts without both parts and their tissue names')
+      const [rows, points] = parts.tissues.shape
+      if (parts.tissues.shape.length !== 2 || rows !== names.length || points !== spectrum.points) throw new Error('simulate returned a tissues part that does not match its summary')
+      if (parts.maps.shape.length !== 4 || parts.maps.shape[0] !== names.length) throw new Error('simulate returned a maps part that does not match its tissues')
+    }
   } else {
     if (!isObject(stats) || typeof stats.signalPeak !== 'number' || !isObject(stats.tissueMeans)) throw new Error('simulate returned no valid stats')
     if (!isObject(grid) || typeof grid.nx !== 'number' || typeof grid.ny !== 'number') throw new Error('simulate returned no valid grid')

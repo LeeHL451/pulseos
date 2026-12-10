@@ -77,7 +77,8 @@ const percent = (value: number) => `${round(value * 100)}%`
 function spectrumLines(run: SpectrumRunRecord, options: SummaryOptions): string[] {
   const lines: string[] = []
   const s = run.spectrum
-  lines.push(`Z-spectrum (one voxel): ${s.points} offsets from ${round(s.offsetRange[0])} to ${round(s.offsetRange[1])} ppm at ${round(s.b0)} T, `
+  const where = s.meanOf === undefined ? 'one voxel' : `mean over ${s.meanOf.join(' and ')}; the panel shows each voxel's own spectrum on hover`
+  lines.push(`Z-spectrum (${where}): ${s.points} offsets from ${round(s.offsetRange[0])} to ${round(s.offsetRange[1])} ppm at ${round(s.b0)} T, `
     + `${s.m0 === null ? 'no M0 scan (Z relative to the equilibrium water magnetisation)' : `normalised to the M0 scan (Mz ${round(s.m0)})`}; pools: ${s.pools.join(', ')}.`)
   lines.push(`Minimum: Z = ${round(s.min.z)} at ${round(s.min.ppm)} ppm.`)
   const before = options.previous?.kind === 'spectrum' ? options.previous.spectrum.markers : []

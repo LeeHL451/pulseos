@@ -40,6 +40,17 @@ describe('pulseos.sim/1 replies', () => {
     expect(() => parseSimulateReply({ ...spectrum, spectrum: undefined })).toThrow('spectrum summary')
     expect(() => parseSimulateReply({ ...spectrum, parts: reply.parts })).toThrow('"spectrum"')
     expect(() => parseSimulateReply({ ...spectrum, parts: { spectrum: { file: 'spectrum.f32', shape: [3, 4], dtype: 'float32' } } })).toThrow('does not match')
+  })
+
+  it('accepts tissue spectra and maps only together, with their tissue names and matching shapes', () => {
+    const tissues = { file: 'tissues.f32', shape: [2, 5], dtype: 'float32' }
+    const maps = { file: 'maps.f32', shape: [2, 3, 4, 4], dtype: 'float32' }
+    const brain = { ...spectrum, parts: { ...spectrum.parts, tissues, maps }, spectrum: { ...spectrum.spectrum, tissues: ['gm', 'wm'], meanOf: ['gm', 'wm'] } }
+    expect(parseSimulateReply(brain)).toMatchObject({ kind: 'spectrum' })
+    expect(() => parseSimulateReply({ ...brain, parts: { ...spectrum.parts, tissues } })).toThrow('both parts')
+    expect(() => parseSimulateReply({ ...brain, spectrum: spectrum.spectrum })).toThrow('both parts')
+    expect(() => parseSimulateReply({ ...brain, parts: { ...brain.parts, tissues: { ...tissues, shape: [3, 5] } } })).toThrow('tissues part')
+    expect(() => parseSimulateReply({ ...brain, parts: { ...brain.parts, maps: { ...maps, shape: [2, 16] } } })).toThrow('maps part')
     expect(() => parseSimulateReply({ ...reply, kind: 'movie' })).toThrow('unknown result kind')
   })
 

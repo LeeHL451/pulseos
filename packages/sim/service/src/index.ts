@@ -93,7 +93,7 @@ export interface Config {
   engines: Record<string, Partial<EngineConfig>>
   defaultEngine: string
   defaultPhantom: string
-  /** Parameter set used per phantom when a request names none. */
+  /** Parameter set used when a request names none, by `<engine>/<phantom>`, then by phantom. */
   defaultParams: Record<string, string>
   /** Directory with `entries/` and `sets/`; upstream YAML is read from `<dataDir>/sim-library`. */
   libraryDir: string
@@ -132,7 +132,7 @@ const ENGINE_DEFAULTS: EngineConfig = {
 /** What the other engines that ship in `sims/` change, by engine ID. */
 const ENGINE_PRESETS: Record<string, Partial<EngineConfig>> = {
   bmc: {
-    image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'voxel',
+    image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'brainweb-3d',
     command: [join(REPO, 'sims/bmc-mcp/.venv/bin/bmc-mcp'), 'serve'],
   },
 }
@@ -156,8 +156,10 @@ export class PulseSimService extends Service {
     dataDir: z.string().default(join(REPO, '.pulseos-data')).description('Directory for simulation results (dataDir/sim).'),
     engines: z.dict(EngineSchema).default({ mrzero: {}, bmc: {} }).description('Simulation engines by ID; `mrzero` and `bmc` have built-in defaults.'),
     defaultEngine: z.string().default('mrzero').description('Engine used when a request names none.'),
-    defaultPhantom: z.string().default('brainweb-axial').description('Phantom used when a request names none and its engine sets no defaultPhantom.'),
-    defaultParams: z.dict(z.string()).default({ 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t', voxel: 'WM_3T_default_7pool_bmsim' }).description('Parameter set used per phantom when a request names none.'),
+    defaultPhantom: z.string().default('brainweb-3d').description('Phantom used when a request names none and its engine sets no defaultPhantom.'),
+    defaultParams: z.dict(z.string()).default({
+      'brainweb-3d': 'brainweb-3t', 'bmc/brainweb-3d': 'brainweb-cest-3t', 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t', voxel: 'WM_3T_default_7pool_bmsim',
+    }).description('Parameter set used when a request names none, by `<engine>/<phantom>` and then by phantom.'),
     libraryDir: z.string().default(BUNDLED_LIBRARY_DIRECTORY).description('Parameter library directory (entries/ and sets/). Upstream YAML is read from dataDir/sim-library.'),
     timeoutMs: z.natural().min(1000).max(2_147_483_647).default(600_000).description('Wall-clock limit of one simulation.'),
     connectTimeoutMs: z.natural().min(1000).default(180_000).description('Limit for starting an engine.'),
@@ -313,7 +315,7 @@ export class PulseSimService extends Service {
     const engine = request.engine ?? this.config.defaultEngine
     this.connection(engine)
     const phantom = request.phantom ?? this.defaultPhantom(engine)
-    const params = request.inlineParams?.name ?? request.params ?? this.config.defaultParams[phantom]
+    const params = request.inlineParams?.name ?? request.params ?? this.config.defaultParams[`${engine}/${phantom}`] ?? this.config.defaultParams[phantom]
     if (params === undefined) {
       const known = this.connection(engine).phantoms
       if (known !== null && !known.some(p => p.id === phantom)) {

@@ -35,13 +35,13 @@ Unknown fields are rejected. The loader checks every sidecar and set when the li
 ### Parameter sets (`sets/<set-id>.json`)
 
 ```json
-{ "id": "brainweb-3t", "title": "...", "description": "...", "phantoms": ["brainweb-axial"],
+{ "id": "brainweb-3t", "title": "...", "description": "...", "phantoms": ["brainweb-axial", "brainweb-3d"],
   "tissues": { "gm": "brainweb-3t-gm", "wm": "brainweb-3t-wm" } }
 ```
 
 `tissues` maps a tissue name to an entry ID. The key `*` covers every tissue not named. `phantoms` lists the phantoms the set is meant for; empty means any. Every entry is also an implicit set with the entry's own ID, `{ "*": <id> }` and no phantoms, so any entry can be picked alone.
 
-Shipped sets: `brainweb-3t` (phantom `brainweb-axial`: gm, wm, csf, vessels, fat) and `tubes-3t` (phantom `tubes`: the six vials). Their numbers are the ones MRzero hard-coded before, so results do not change.
+Shipped sets: `brainweb-3t` (phantoms `brainweb-axial` and `brainweb-3d`: gm, wm, csf, vessels, fat), `tubes-3t` (phantom `tubes`: the six vials) and `brainweb-cest-3t` (phantom `brainweb-3d`, for the bmc engine: the Wang_3T gm, wm and csf entries with their CEST and MT pools, and the water-only `brainweb-3t` entries for vessels and fat; needs `pnpm run sim-library:sync`). Their numbers are the ones MRzero hard-coded before, so results do not change.
 
 ### Upstream entries and the license rule
 
