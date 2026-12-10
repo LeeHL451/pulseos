@@ -1,0 +1,24 @@
+{
+  "id": "Heo2019_3T--WM_3T_Heo2019_4pool_bmsim",
+  "title": "WM_3T_Heo2019_4pool_bmsim (Heo2019_3T)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/Heo2019_3T/WM_3T_Heo2019_4pool_bmsim.yaml",
+    "sha256": "44784442a5733a6581ca11ce7601cde4c7313c5bb542545976cfc55c4fd15e08"
+  },
+  "references": [
+    {
+      "citation": "Heo et al.: water, MT and CEST pool parameters (YAML header; the directory is named Heo2019)",
+      "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6422734/"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/Heo2019_3T/WM_3T_Heo2019_4pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

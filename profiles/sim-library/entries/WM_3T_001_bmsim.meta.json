@@ -1,0 +1,28 @@
+{
+  "id": "WM_3T_001_bmsim",
+  "title": "WM_3T_001_bmsim",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/WM_3T_001_bmsim.yaml",
+    "sha256": "0269aa4985807cfaafaa9dd65c3ce64afef0f5f1559c1a842bd41b2f5d93d0a5"
+  },
+  "references": [
+    {
+      "citation": "Source of the CEST pool parameters, called \"the van Zijl simulation\" in the YAML header",
+      "doi": "10.1016/j.neuroimage.2017.04.045"
+    },
+    {
+      "citation": "Heo et al. 2016: in vivo Z-spectrum data the heuristic values were matched to (YAML header and library Readme)",
+      "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC4662920/"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/WM_3T_001_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

@@ -1,0 +1,36 @@
+{
+  "id": "Wang_3T--WM_3T_Wang2020_2pool_bmsim",
+  "title": "WM_3T_Wang2020_2pool_bmsim (Wang_3T)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/Wang_3T/WM_3T_Wang2020_2pool_bmsim.yaml",
+    "sha256": "3e7226c4417ecbe1546afbb3ede889d12baacd0426f89ad796c1c3bfcec215b7"
+  },
+  "references": [
+    {
+      "citation": "Stanisz et al., MRM 2005: water and MT parameters (YAML header)",
+      "doi": "10.1002/mrm.20605"
+    },
+    {
+      "citation": "Wang et al. 2020, NeuroImage (YAML header)",
+      "doi": "10.1016/j.neuroimage.2020.116700"
+    },
+    {
+      "citation": "Publication that used this model (YAML header, no author given)",
+      "doi": "10.1002/nbm.4789"
+    },
+    {
+      "citation": "Zhu 2014: water T2 at several field strengths (YAML header and library Readme)",
+      "url": "http://hdl.handle.net/21.11116/0000-0001-32FE-9"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/Wang_3T/WM_3T_Wang2020_2pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

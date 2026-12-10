@@ -1,0 +1,32 @@
+{
+  "id": "vanZijl2018_3T--CSF_3T_003_bmsim",
+  "title": "CSF_3T_003_bmsim (vanZijl2018_3T)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/vanZijl2018_3T/CSF_3T_003_bmsim.yaml",
+    "sha256": "fc5f896ac6319ed83dcd62e5c5550fe018eaaf95a83165cf56c07e559b571b4b"
+  },
+  "references": [
+    {
+      "citation": "CSF T1 of 4.3 s (YAML header)",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/17260370/"
+    },
+    {
+      "citation": "CSF T2, rounded to 2 s (YAML header)",
+      "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5973950/"
+    },
+    {
+      "citation": "MRI Toolbox parameter database (YAML header)",
+      "url": "http://www.mritoolbox.com/ParameterDatabase.html"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "csf"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/vanZijl2018_3T/CSF_3T_003_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

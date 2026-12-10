@@ -1,0 +1,40 @@
+{
+  "id": "Stanisz_3T--WM_3T_Stanisz2005_5pool_SLorbmsim",
+  "title": "WM_3T_Stanisz2005_5pool_SLorbmsim (Stanisz_3T)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/Stanisz_3T/WM_3T_Stanisz2005_5pool_SLorbmsim.yaml",
+    "sha256": "d39e5189db7882841d47423028e88839584aa5dc46d68e69d0d8cb1ed6d64652"
+  },
+  "references": [
+    {
+      "citation": "Source of the CEST pool parameters, called \"the van Zijl simulation\" in the YAML header",
+      "doi": "10.1016/j.neuroimage.2017.04.045"
+    },
+    {
+      "citation": "Heo 2019: MRF study reporting larger amide exchange rates (YAML header)",
+      "doi": "10.1016/j.neuroimage.2019.01.034"
+    },
+    {
+      "citation": "Heo et al. 2016: in vivo Z-spectrum data the heuristic values were matched to (YAML header and library Readme)",
+      "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC4662920/"
+    },
+    {
+      "citation": "Paper cited in the YAML header for the assumed water R1 of 1 Hz",
+      "doi": "10.1002/mrm.1910290607"
+    },
+    {
+      "citation": "Liu et al.: amide exchange rate and 7 T pool values (YAML headers cite it as Liu 2013 and as Liu 2012)",
+      "doi": "10.1002/mrm.24560"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/Stanisz_3T/WM_3T_Stanisz2005_5pool_SLorbmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

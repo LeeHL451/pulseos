@@ -1,0 +1,19 @@
+{
+  "id": "Glang2022--BF_volTueb1_3T_Lorentz_wo_0ppm_4cestpools_WM",
+  "title": "BF_volTueb1_3T_Lorentz_wo_0ppm_4cestpools_WM (Glang2022)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/Glang2022/BF_volTueb1_3T_Lorentz_wo_0ppm_4cestpools_WM.yaml",
+    "sha256": "9a563715f73e0864d8e75a5909c96bd06ac02e19727ed7439775694dfa6b4691"
+  },
+  "references": [],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/Glang2022/BF_volTueb1_3T_Lorentz_wo_0ppm_4cestpools_WM.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync. The YAML has no header comment naming a source, so no reference is recorded."
+}

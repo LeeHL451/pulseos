@@ -1,0 +1,28 @@
+{
+  "id": "vanZijl2018_3T--GM_vanZijl2018_11pool_bmsim",
+  "title": "GM_vanZijl2018_11pool_bmsim (vanZijl2018_3T)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/vanZijl2018_3T/GM_vanZijl2018_11pool_bmsim.yaml",
+    "sha256": "12a68a2a7c0e20c97d4ac0800e2c8d228b7729aac15dc17f90b61b61bfa24aec"
+  },
+  "references": [
+    {
+      "citation": "Source of the CEST pool parameters, called \"the van Zijl simulation\" in the YAML header",
+      "doi": "10.1016/j.neuroimage.2017.04.045"
+    },
+    {
+      "citation": "van Zijl 2018 (library Readme table, GM_vanZijl2018 row)",
+      "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5650949/"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "gm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/vanZijl2018_3T/GM_vanZijl2018_11pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}
