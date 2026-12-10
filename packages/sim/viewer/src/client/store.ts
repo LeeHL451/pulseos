@@ -22,7 +22,7 @@ export interface SimSnapshot {
   readonly phase: boolean
   /** Revision the Sequence viewer shows; null until it has shown something. */
   readonly viewerRev: number | null
-  /** { rev: number | null; phantom: string | null; engine: string | null; params: string | null }er values; null means the viewer's revision (else the latest) / the configured default. */
+  /** Picker values; null means the viewer's revision (else the latest) / the configured default. */
   readonly pick: { rev: number | null; phantom: string | null; engine: string | null; params: string | null }
   readonly toast: string | null
   /** Bumped whenever a part or ADC name list finishes loading. */
