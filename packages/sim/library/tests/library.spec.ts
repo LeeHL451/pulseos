@@ -122,10 +122,14 @@ describe('upstream entries before and after sync', () => {
     expect(resolveParams(library, 'up', []).tissues['*']?.yaml).toBe(yaml)
   })
 
-  it('refuse a synced file that does not match the pinned hash', async () => {
+  it('mark a synced file that does not match the pinned hash as stale, for that entry only', async () => {
     const fixture = makeLibrary(entries)
     fixture.syncUpstream('up', yamlText(9))
-    await expect(loadLibrary(fixture)).rejects.toThrow(/up\.yaml: does not match the sha256.*sim-library:sync/)
+    const library = await loadLibrary(fixture)
+    expect(library.entries.get('up')).toMatchObject({ yaml: null, stale: true })
+    expect(listSets(library).find(s => s.id === 'up')?.available).toBe(false)
+    expect(() => resolveParams(library, 'up', [])).toThrow(/"up".*is stale.*sim-library:sync/)
+    expect(resolveParams(library, 'water', []).tissues['*']?.id).toBe('water')
   })
 })
 

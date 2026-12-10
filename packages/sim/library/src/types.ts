@@ -39,8 +39,10 @@ export interface ParamSet extends ParamSetFile {
 
 export interface LibraryEntry {
   meta: EntryMeta
-  /** The YAML text; null for an upstream entry that has not been synced yet. */
+  /** The YAML text; null for an upstream entry that has not been synced or whose synced file does not match its pinned sha256. */
   yaml: string | null
+  /** The synced file exists but its sha256 differs from the sidecar; `yaml` is null. */
+  stale: boolean
 }
 
 export interface Library {

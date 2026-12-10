@@ -55,21 +55,19 @@ async function loadEntry(dirs: LibraryDirs, name: string): Promise<LibraryEntry>
     const yamlFile = join(dirs.libraryDir, 'entries', `${meta.id}.yaml`)
     const yaml = await readIfPresent(yamlFile)
     if (yaml === null) throw new Error(`${file}: source is "pulseos" but ${yamlFile} does not exist`)
-    return { meta, yaml }
+    return { meta, yaml, stale: false }
   }
   const yamlFile = syncedYamlPath(dirs.dataDir, meta.id)
   const yaml = await readIfPresent(yamlFile)
-  if (yaml !== null && sha256Hex(yaml) !== meta.source.sha256) {
-    throw new Error(`${yamlFile}: does not match the sha256 pinned in ${file}; rerun \`pnpm run sim-library:sync\``)
-  }
-  return { meta, yaml }
+  if (yaml !== null && sha256Hex(yaml) !== meta.source.sha256) return { meta, yaml: null, stale: true }
+  return { meta, yaml, stale: false }
 }
 
 /**
  * Load and validate the whole library. Every sidecar and set file is checked here, once, so the
  * rest of the code can trust the shapes.
  * @param dirs - library and data directories.
- * @returns the library; upstream entries not yet synced have `yaml: null`.
+ * @returns the library; an upstream entry that is not synced, or whose file no longer matches its pinned sha256, has `yaml: null`.
  * @throws Error naming the file and field of the first problem.
  */
 export async function loadLibrary(dirs: LibraryDirs): Promise<Library> {

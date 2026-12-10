@@ -46,7 +46,7 @@ describe('store helpers', () => {
   const state = {
     runs: [run('a', 1), run('b', 2, 'brainweb-axial')], lastFailure: null, jobs: [], revisions: [],
     engines: [{ id: 'mrzero', launcher: 'docker', status: 'stopped', error: null, info: null, phantoms: null }],
-    defaults: { engine: 'mrzero', phantom: 'brainweb-axial' },
+    defaults: { engine: 'mrzero', phantom: 'brainweb-axial', params: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t' } }, paramSets: [],
   } as SimPanelState
 
   it('follows the latest run unless one is pinned', () => {

@@ -48,7 +48,7 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
       { text: 'The short-T1 vial is brightest.' },
       { tool: 'seq_set_params', input: { params: [{ name: 'flip_angle', value: 30 }], cause: 'flip 15 -> 30 deg' } },
       { text: 'Raised the flip angle.' },
-      { tool: 'sim_run', input: { phantom: 'broken', cause: 'a phantom that fails' } },
+      { tool: 'sim_run', input: { phantom: 'broken', params: 'brainweb-3t-gm', cause: 'a phantom that fails' } },
       { text: 'That simulation failed.' },
     ])
     scratch = mkdtempSync(join(tmpdir(), 'pulseos-sim-web-'))

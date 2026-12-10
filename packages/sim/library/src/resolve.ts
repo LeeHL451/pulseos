@@ -63,7 +63,7 @@ export function hashParams(tissues: Record<string, ParamEntry>): string {
 export function resolveParams(library: Library, setId: string, tissues: readonly string[]): SimParams {
   const set = library.sets.get(setId)
   if (!set) {
-    const ids = [...library.sets.keys()].toSorted()
+    const ids = [...library.sets.values()].toSorted((a, b) => Number(a.implicit) - Number(b.implicit) || a.id.localeCompare(b.id)).map(s => s.id)
     const shown = ids.slice(0, 5).join(', ')
     throw new ParamSetError('unknown-set', `Unknown parameter set "${setId}". Available sets: ${shown}${ids.length > 5 ? `, and ${ids.length - 5} more` : ''}.`)
   }
@@ -74,9 +74,11 @@ export function resolveParams(library: Library, setId: string, tissues: readonly
     if (entryId === undefined) {
       throw new ParamSetError('tissue-not-covered', `Parameter set "${setId}" has no parameters for tissue "${tissue}"; it covers: ${Object.keys(set.tissues).join(', ')}.`)
     }
-    const yaml = library.entries.get(entryId)!.yaml
+    const entry = library.entries.get(entryId)!
+    const yaml = entry.yaml
     if (yaml === null) {
-      throw new ParamSetError('not-synced', `Parameter entry "${entryId}" (set "${setId}", tissue "${tissue}") has not been downloaded yet. Run \`pnpm run sim-library:sync\` to fetch it.`)
+      const problem = entry.stale ? 'is stale: the downloaded file does not match the sha256 pinned in its sidecar. Rerun `pnpm run sim-library:sync` to replace it.' : 'has not been downloaded yet. Run `pnpm run sim-library:sync` to fetch it.'
+      throw new ParamSetError('not-synced', `Parameter entry "${entryId}" (set "${setId}", tissue "${tissue}") ${problem}`)
     }
     resolved[tissue] = { id: entryId, yaml }
   }

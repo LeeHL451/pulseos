@@ -109,6 +109,8 @@ export interface SimJob {
   rev: number
   engine: string
   phantom: string
+  /** Parameter-set ID. */
+  params: string
   author: SimAuthor
   state: 'queued' | 'running'
   progress: Progress | null

@@ -83,6 +83,7 @@ export function apply(ctx: Context): void {
     parameters: {
       rev: REV,
       phantom: { type: 'string', description: 'Phantom ID; default brainweb-axial.' },
+      params: { type: 'string', description: 'Parameter-set ID.' },
       engine: { type: 'string', description: 'Engine ID; default mrzero.' },
       noise: { type: 'number', description: 'Complex Gaussian noise as a fraction of the peak signal (0-1); default 0.' },
       resolution: { type: 'integer', description: 'Simulation grid per side (8-256); default the sequence matrix.' },
@@ -94,10 +95,11 @@ export function apply(ctx: Context): void {
       const settings = { ...(args.noise === undefined ? {} : { noise: args.noise }), ...(args.resolution === undefined ? {} : { resolution: args.resolution }) }
       let job
       try {
-        job = sim.run(session, {
+        job = await sim.run(session, {
           ...(args.rev === undefined ? {} : { rev: args.rev }),
           ...(args.phantom === undefined ? {} : { phantom: args.phantom }),
           ...(args.engine === undefined ? {} : { engine: args.engine }),
+          ...(args.params === undefined ? {} : { params: args.params }),
           settings, author: 'model', cause: args.cause,
         }, exec.signal)
       } catch (error) {
