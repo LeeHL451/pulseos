@@ -23,6 +23,9 @@ import yaml
 M0_THRESHOLD_PPM = 295.0
 # Reported points: amide proton transfer and relayed NOE sit at +3.5 and -3.5 ppm.
 MARKERS_PPM = {"APT": 3.5, "NOE": -3.5}
+# The farthest measured offset is reported as the MT point only this far from water or farther:
+# closer in, direct water saturation, CEST and NOE shape Z, so the value would not read as MT.
+MT_MIN_PPM = 10.0
 MAX_OFFSETS = 4096
 MAX_BLOCKS = 200_000
 
@@ -110,10 +113,12 @@ def _stats(offsets: np.ndarray, z: np.ndarray, asym: np.ndarray, m0: float | Non
         # A marker is reported only when an offset was measured within one step of it.
         if abs(offsets[nearest] - target) <= max(step, 1e-6) and span > 0:
             markers.append({"name": name, **_point(offsets, z, asym, nearest)})
-    if params.mt_pool is not None and span > 0:
-        # Semi-solid MT is read at the measured offset farthest from water, where direct
-        # saturation and CEST contribute least.
-        markers.append({"name": "MT", **_point(offsets, z, asym, int(np.argmax(np.abs(offsets))))})
+    farthest = float(np.abs(offsets).max())
+    if params.mt_pool is not None and farthest >= MT_MIN_PPM:
+        # Semi-solid MT is read at the measured offset farthest from water. When both sides reach
+        # equally far, the negative one is used: the CEST pools sit at positive offsets.
+        candidates = np.flatnonzero(np.isclose(np.abs(offsets), farthest))
+        markers.append({"name": "MT", **_point(offsets, z, asym, int(candidates[np.argmin(offsets[candidates])]))})
     measured = asym[~np.isnan(asym) & (offsets > 0)]
     peak = None
     if len(measured) > 0:
@@ -153,8 +158,10 @@ def simulate(seq_text: str, params_yaml: str, progress: Callable[[int, int], Non
     if len(offsets_all) > MAX_OFFSETS or len(blocks) > MAX_BLOCKS:
         raise SimulationError(f"the sequence is too long for the bmc engine (at most {MAX_OFFSETS} offsets and {MAX_BLOCKS} blocks)")
     if "B0" in definitions and not np.isclose(float(np.atleast_1d(definitions["B0"])[0]), params.system.b0, rtol=0.02):
-        warnings.append(f"the sequence was written for {float(np.atleast_1d(definitions['B0'])[0]):g} T "
-                        f"but the parameter set is for {params.system.b0:g} T; offsets in Hz follow the sequence")
+        # The pulses are in Hz from the sequence and the pools in ppm at the parameter set's B0,
+        # so the sequence's ppm axis would no longer line up with the pools.
+        raise SimulationError(f"the sequence was written for {float(np.atleast_1d(definitions['B0'])[0]):g} T "
+                              f"but the parameter set is for {params.system.b0:g} T; use a parameter set for the sequence's field strength")
     timing["parseMs"] = (time.perf_counter() - t) * 1e3
 
     t = time.perf_counter()

@@ -64,7 +64,10 @@ def build_server(out: Path):
             "engine": "bmc",
             "title": "BMCTool (Bloch-McConnell)",
             "version": version("bmc-mcp"),
-            "engineVersion": version("BMCTool"),
+            # Part of the result cache key, so it names this server too: a change here to how the
+            # spectrum is normalised or summarised must not be answered from older stored results.
+            "engineVersion": f"{version('BMCTool')}+bmc-mcp.{version('bmc-mcp')}",
+            "bmctoolVersion": version("BMCTool"),
             "pypulseqVersion": version("pypulseq"),
             "device": "cpu",
             "gpu": None,

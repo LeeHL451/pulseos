@@ -9,7 +9,7 @@ Model-facing simulation tools, plus `[[sim:...]]` references in user messages. B
 
 A summary gives the run's reference token, engine and device, and the acquisition grid. It quotes the revision's contrast parameters (TE, TR, TI and flip angle, when the recipe has them) and the signal peaks. It lists the mean image magnitude per tissue, brightest first and relative to the brightest, and the largest contrast ratio. It also compares each tissue with the previous run on the same phantom. It never includes arrays.
 
-The summary of a spectral run (engine `bmc`) gives the Z-spectrum instead: the number of offsets, their range and B0, how Z was normalised, the parameter set's name and pools, the minimum, the `APT` (+3.5 ppm), `NOE` (−3.5 ppm) and `MT` points with Z and MTRasym, and the largest |MTRasym|. Against a previous spectral run on the same phantom it adds each point's earlier Z.
+The summary of a spectral run (engine `bmc`) gives the Z-spectrum instead: the number of offsets, their range and B0, how Z was normalised, the parameter set's name and pools, the minimum, the `APT` (+3.5 ppm) and `NOE` (−3.5 ppm) points and, when the offsets reach 10 ppm or farther from water, the `MT` point, with Z and MTRasym, and the largest |MTRasym|. Against a previous spectral run on the same phantom it adds each point's earlier Z.
 
 These are expected failures, thrown as `HarnessError`s so the model sees `Error: ...`: no sequence yet, an unknown revision or engine (`PULSEOS_SIM_STATE`), and a failed simulation with its kind (`PULSEOS_SIM_FAILED`).
 

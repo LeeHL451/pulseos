@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from mcp import ClientSession, McpError, types
 
-from conftest import OFFSETS, PARAMS, PARAMS_NO_AMIDE, key, session
+from conftest import OFFSETS, PARAMS, PARAMS_NO_AMIDE, cest_seq, key, session
 
 
 def spectrum(out: Path, result_key: str) -> np.ndarray:
@@ -53,7 +53,8 @@ def test_tools_and_z_spectrum(tmp_path: Path, seq_text: str) -> None:
     assert stats["min"]["ppm"] == 0 and stats["min"]["z"] == pytest.approx(float(z.min()), rel=1e-6)
     assert stats["pools"] == ["water", "mt", "amide"] and stats["m0Scans"] == 1
     markers = {m["name"]: m for m in stats["markers"]}
-    assert markers["APT"]["ppm"] == 3.5 and markers["NOE"]["ppm"] == -3.5 and markers["MT"]["ppm"] in (-4, 4)
+    # The offsets end at 4 ppm, too close to water for an MT reading, so no MT point is reported.
+    assert markers["APT"]["ppm"] == 3.5 and markers["NOE"]["ppm"] == -3.5 and "MT" not in markers
     # The amide pool at +3.5 ppm lowers Z there, so MTRasym is positive; without it the spectrum is symmetric.
     assert markers["APT"]["mtrAsym"] > 0.005
     assert markers["NOE"]["mtrAsym"] is None and np.isnan(asym[offsets < 0]).all()
@@ -71,6 +72,7 @@ def test_rejects_bad_inputs(tmp_path: Path, seq_text: str) -> None:
         "not valid YAML": {**base, "resultKey": key("f"), "paramsYaml": "water_pool: {f: 1"},
         "could not read the .seq": {**base, "resultKey": key("g"), "seqText": "not a seq"},
         "unknown settings": {**base, "resultKey": key("h"), "settings": {"resolution": 64}},
+        "written for 3 T but the parameter set is for 7 T": {**base, "resultKey": key("k"), "paramsYaml": PARAMS.replace("b0: 3", "b0: 7")},
     }
 
     async def body(client: ClientSession):
@@ -121,3 +123,21 @@ def test_cancel_stops_between_offsets(tmp_path: Path, seq_text: str) -> None:
     assert anyio.run(session, tmp_path, body)["engine"] == "bmc"
     assert max(seen) < len(OFFSETS)
     assert not (tmp_path / key("j")).exists()
+
+
+def test_mt_point_needs_an_offset_far_from_water(tmp_path: Path) -> None:
+    wide = cest_seq(tmp_path / "wide.seq", offsets=[-300.0, -20.0, -3.5, 0.0, 3.5, 20.0])
+
+    async def body(client: ClientSession):
+        with_mt = await client.call_tool("simulate", {"seqText": wide, "seqHash": "h", "phantom": "voxel", "resultKey": key("m"), "paramsYaml": PARAMS})
+        without = await client.call_tool("simulate", {"seqText": wide, "seqHash": "h", "phantom": "voxel", "resultKey": key("n"),
+                                                      "paramsYaml": PARAMS.replace("mt_pool: {f: 0.05, t1: 1.3, t2: 1.0e-5, k: 23, dw: 0, lineshape: Lorentzian}\n", "")})
+        return with_mt.structuredContent, without.structuredContent
+
+    with_mt, without = anyio.run(session, tmp_path / "out", body)
+    markers = {m["name"]: m for m in with_mt["spectrum"]["markers"]}
+    # Both sides reach 20 ppm; the negative one is reported. The MT pool lowers Z there.
+    assert markers["MT"]["ppm"] == -20
+    assert "MT" not in {m["name"] for m in without["spectrum"]["markers"]}
+    plain_z = np.fromfile(tmp_path / "out" / key("n") / "spectrum.f32", "<f4").reshape(3, 5)[1][0]
+    assert markers["MT"]["z"] < plain_z - 0.01

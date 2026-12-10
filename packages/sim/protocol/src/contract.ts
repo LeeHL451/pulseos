@@ -138,7 +138,7 @@ export interface SpectrumStats {
   m0Scans: number
   /** The lowest point of the spectrum. */
   min: { ppm: number; z: number }
-  /** Named points: `APT` (+3.5 ppm), `NOE` (-3.5 ppm) and `MT` (the offset farthest from water), where measured. */
+  /** Named points, where measured: `APT` (+3.5 ppm), `NOE` (-3.5 ppm) and `MT` (the offset farthest from water, when it is at least 10 ppm away). */
   markers: (SpectrumPoint & { name: string })[]
   /** The largest |MTRasym| at a positive offset. */
   mtrAsymPeak: { ppm: number; mtrAsym: number } | null

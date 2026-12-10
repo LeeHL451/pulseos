@@ -8,7 +8,7 @@ An MCP server (stdio) that simulates [pulseq-cest](https://pulseq-cest.github.io
 
 | Tool | Result |
 |---|---|
-| `engine_info` | Protocol, engine, versions (server, BMCTool, pypulseq), device (`cpu`), licenses |
+| `engine_info` | Protocol, engine, versions (server, BMCTool, pypulseq), device (`cpu`), licenses. `engineVersion` names BMCTool and this server (`1.0.3+bmc-mcp.0.1.1`), because it is part of the result cache key. |
 | `list_phantoms` | `voxel`: one voxel whose pools come from the parameter set |
 | `simulate(seqText, seqHash, phantom, resultKey, paramsYaml)` | Writes `spectrum.f32` and `meta.json` to `<out>/<resultKey>/`; returns `kind: "spectrum"`, the summary and timing |
 
@@ -28,11 +28,11 @@ An MCP server (stdio) that simulates [pulseq-cest](https://pulseq-cest.github.io
 - **M0.** The M0 scans are the measurements at the sequence's `M0_offset` definition. Without that definition they are the offsets at least 295 ppm from water (BMCTool's threshold). Their mean Mz normalises the spectrum. A sequence without an M0 scan is normalised to the equilibrium water magnetisation, with a warning.
 - **Summary** (`spectrum` in the reply and in `meta.json`): the number of offsets and their range, M0, the minimum, the largest |MTRasym|, the pool names, B0, and named points:
   - `APT` at +3.5 ppm and `NOE` at −3.5 ppm, when an offset was measured within one step of them;
-  - `MT` at the measured offset farthest from water, when the parameter set has an MT pool.
+  - `MT` at the measured offset farthest from water, when the parameter set has an MT pool and that offset is at least 10 ppm from water. Closer in, direct saturation, CEST and NOE shape Z, so no MT point is reported. When both sides reach equally far, the negative one is used, because the CEST pools sit at positive offsets.
 
 **Progress and cancellation.** `notifications/progress` is sent once per measured offset. Cancellation stops the simulation before the next offset. Jobs run one at a time per server.
 
-**Errors.** Errors in the input (unreadable `.seq`, no `offsets_ppm`, ADC count that doesn't match the offsets, missing or malformed parameter set, unknown phantom) are returned as plain messages. Unexpected failures start with `engine error:`.
+**Errors.** Errors in the input (unreadable `.seq`, no `offsets_ppm`, ADC count that doesn't match the offsets, missing or malformed parameter set, a parameter set for another field strength than the sequence's `B0` definition, unknown phantom) are returned as plain messages. Unexpected failures start with `engine error:`.
 
 **stdout.** stdout carries only the MCP stream. At startup the server keeps the original descriptor for MCP and points fd 1 at stderr.
 
@@ -89,6 +89,7 @@ The tests write their own small CEST sequence with pypulseq and their own parame
 
 ## Known limitations
 
+- **Pulsed saturation is slow.** Upstream `APTw_3T_001_2uT_36SincGauss_DC90_2s_braintumor` (36 shaped pulses per offset) took 169 s with the local server in review: 32 s reading the `.seq` and 136 s in the solver. It agrees with its upstream reference to 8.9e-5, so `validate_upstream.py --case` needs `--tolerance 1e-4` for it.
 - **One voxel.** There is no spatial phantom; B0 and B1 inhomogeneity are the single values in the parameter set.
 - **Readout is not simulated.** As in pulseq-cest, each ADC event samples Mz of the water pool; gradients other than z-spoilers are treated as delays.
 - **Spectral results only.** Sequences whose offsets are all equal (for example CEST-MRF schedules) run, but their result is still presented as a spectrum over those offsets.

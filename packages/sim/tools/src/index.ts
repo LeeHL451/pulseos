@@ -80,7 +80,7 @@ export function apply(ctx: Context): void {
     name: 'sim_run',
     description: 'Simulate the pulse sequence on a digital phantom (MR physics simulation of the built .seq file) and get the image contrast: mean signal per tissue, contrast ratios and the change from the previous simulation. '
       + 'Phantoms: brainweb-axial (brain slice: gm, wm, csf, fat) and tubes (six vials with distinct T1/T2). The result also opens in the user\'s Simulation panel. '
-      + 'For a CEST/MT preparation (a pulseq-cest sequence with offsets_ppm), use engine bmc: a Bloch-McConnell simulation of one voxel (phantom voxel) that returns the Z-spectrum: its minimum, the APT (+3.5 ppm), NOE (-3.5 ppm) and MT points, and MTRasym. '
+      + 'For a CEST/MT preparation (a pulseq-cest sequence with offsets_ppm), use engine bmc: a Bloch-McConnell simulation of one voxel (phantom voxel) that returns the Z-spectrum: its minimum, the APT (+3.5 ppm) and NOE (-3.5 ppm) points, an MT point when the offsets reach 10 ppm or farther from water, and MTRasym. '
       + `Build the sequence first (seq_build). ${CITE}`,
     parameters: {
       rev: REV,
