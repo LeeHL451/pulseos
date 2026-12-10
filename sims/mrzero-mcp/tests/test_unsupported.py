@@ -65,9 +65,12 @@ def test_repeated_lines_from_several_slices() -> None:
     assert "32 readout lines at only 16 distinct ky positions" in message and "several slices" in message
 
 
-def test_phantom_larger_than_the_field_of_view() -> None:
-    message = fail((DATA / "gre2d_fov100.seq").read_text())
-    assert 'phantom "tubes" fills 144 x 134 mm' in message and "field of view is 100 x 100 mm" in message
+def test_phantom_larger_than_the_field_of_view_simulates_with_a_wrap_warning() -> None:
+    result = simulate((DATA / "gre2d_fov100.seq").read_text(), tubes(), Settings(), "cpu", lambda done, total: None)
+    assert any('phantom "tubes" fills 144 x 134 mm' in w and "field of view is 100 x 100 mm" in w and "wraps around" in w
+               for w in result.warnings)
+    fits = simulate(GRE2D, tubes(), Settings(), "cpu", lambda done, total: None)
+    assert not any("wraps around" in w for w in fits.warnings)
 
 
 @pytest.mark.parametrize("edit,expected", [

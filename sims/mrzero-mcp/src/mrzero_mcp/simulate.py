@@ -143,18 +143,17 @@ def _grid(kspace: np.ndarray, samples_per_adc: int) -> dict:
     return {"nx": nx, "ny": ny, "fov": [1 / dkx, 1 / dky], "cartesian": bool(on_grid and inside), "ix": ix, "iy": iy}
 
 
-def _check_phantom_fits(phantom: PhantomMaps, fov: list[float]) -> None:
-    """The object must lie inside the sequence's FOV, or the image wraps around."""
+def _wrap_warning(phantom: PhantomMaps, fov: list[float]) -> str | None:
+    """A warning when the object extends beyond the sequence's FOV: the image aliases, as on a scanner."""
     occupied = np.argwhere(phantom.PD[:, :, 0] > 0)
     if len(occupied) == 0:
-        return
+        return None
     size = [phantom.fov[i] / phantom.PD.shape[i] for i in (0, 1)]
     half = [float(np.abs((occupied[:, i] + 0.5) * size[i] - phantom.fov[i] / 2).max() + size[i] / 2) for i in (0, 1)]
-    if any(2 * half[i] > fov[i] * 1.01 for i in (0, 1)):
-        raise SimulationError(
-            f'phantom "{phantom.id}" fills {2 * half[0] * 1e3:.0f} x {2 * half[1] * 1e3:.0f} mm around the centre but the sequence\'s '
-            f"field of view is {fov[0] * 1e3:.0f} x {fov[1] * 1e3:.0f} mm; the object would wrap around in the image. "
-            "Use a sequence with a larger field of view")
+    if all(2 * half[i] <= fov[i] * 1.01 for i in (0, 1)):
+        return None
+    return (f'phantom "{phantom.id}" fills {2 * half[0] * 1e3:.0f} x {2 * half[1] * 1e3:.0f} mm around the centre but the sequence\'s '
+            f"field of view is {fov[0] * 1e3:.0f} x {fov[1] * 1e3:.0f} mm; the image wraps around and per-tissue means mix tissues")
 
 
 def _declared_version(seq_text: str) -> str:
@@ -219,7 +218,9 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
         raise SimulationError(f"ADC readouts have different sample counts ({found}); the MRzero engine needs every readout to have the same number")
     samples = counts[0]
     grid = _grid(kspace, samples)
-    _check_phantom_fits(phantom, grid["fov"])
+    wrap = _wrap_warning(phantom, grid["fov"])
+    if wrap is not None:
+        warnings.append(wrap)
     nx, ny = grid["nx"], grid["ny"]
 
     t = time.perf_counter()

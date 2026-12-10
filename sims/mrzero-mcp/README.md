@@ -59,11 +59,10 @@ Maps are rebuilt from the phantom's tissue fraction maps: `PD = sum(pd_t * fract
 | No ADC | `the sequence has no ADC samples, so nothing is acquired to reconstruct` |
 | ADC events with different sample counts | `ADC readouts have different sample counts (32 samples x 10, 64 samples x 54); ...` |
 | Several kz planes (3D) | `the ADC trajectory covers 3 kz planes; ...` |
-| Readouts not along kx (radial, spiral, EPI, a single readout) | `the ADC trajectory is not a set of readout lines along kx: ...` |
+| Readouts not along kx (radial, spiral, a single readout) | `the ADC trajectory is not a set of readout lines along kx: ...` |
 | More lines than distinct ky positions (several slices, averages, contrasts) | `the sequence acquires 32 readout lines at only 16 distinct ky positions; ...` |
-| Phantom wider than the sequence FOV (it would wrap around) | `phantom "tubes" fills 144 x 134 mm around the centre but the sequence's field of view is 100 x 100 mm; ...` |
 
-Cartesian data that is slightly off the grid (for example ramp sampling) is still reconstructed with the adjoint operator, with a warning. `tests/data/make_fixtures.py` regenerates the fixtures behind these tests.
+Cartesian data that is slightly off the grid (for example ramp sampling) is still reconstructed with the adjoint operator, with a warning. A phantom wider than the sequence's field of view is simulated as well, since a scanner would alias it the same way; the reply warns that the image wraps around and that per-tissue means mix tissues. `tests/data/make_fixtures.py` regenerates the fixtures behind these tests.
 
 **stdout.** stdout carries only the MCP stream. At startup the server keeps the original descriptor for MCP and points fd 1 at stderr, so prints from MRzero (Python or Rust) go to stderr.
 
