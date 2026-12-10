@@ -2,6 +2,10 @@
  * The `pulseos.sim/1` MCP tool contract. Every simulation engine is an MCP server with these three
  * tools; `ctx.pulseSim` is its only client. Large arrays never travel in MCP messages: `simulate`
  * writes them to `<result directory>/<resultKey>/` (shared with the host) and returns metadata.
+ *
+ * A result is one of two kinds. An `image` result (the default; e.g. MRzero) holds the ADC signal,
+ * k-space and image of a phantom. A `spectrum` result (e.g. the Bloch-McConnell engine) holds the
+ * Z-spectrum of one voxel over the sequence's saturation offsets.
  */
 
 export const SIM_PROTOCOL = 'pulseos.sim/1'
@@ -71,14 +75,27 @@ export interface SimulateArgs {
   /** 64 lowercase hex digits: the result directory name. */
   resultKey: string
   settings?: SimSettings
+  /** Parameter set as pulseq-cest YAML text (`water_pool`, `mt_pool`, `cest_pool`, `b0`, ...). */
+  paramsYaml?: string
 }
 
-/** Names of the stored arrays. */
-export type SimPart = 'signal' | 'kspace' | 'image'
-export const SIM_PARTS: readonly SimPart[] = ['image', 'kspace', 'signal']
+/** Names of the stored arrays of an image result. */
+export type ImagePart = 'signal' | 'kspace' | 'image'
+export const IMAGE_PARTS: readonly ImagePart[] = ['image', 'kspace', 'signal']
+/**
+ * The stored array of a spectrum result: float32 `[3, n]` with rows offset (ppm), Z = Mz / M0 and
+ * MTRasym (NaN where the mirrored offset was not measured), in acquisition order.
+ */
+export type SpectrumPart = 'spectrum'
+export type SimPart = ImagePart | SpectrumPart
+export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum']
 
-/** One stored array: interleaved little-endian complex64, row-major. */
-export interface PartInfo { file: string; shape: number[]; dtype: 'complex64' }
+/** Bytes per element of each stored element type. */
+export const DTYPE_BYTES = { complex64: 8, float32: 4 } as const
+export type PartDtype = keyof typeof DTYPE_BYTES
+
+/** One stored array, little-endian and row-major: interleaved complex64 (`.c64`) or float32 (`.f32`). */
+export interface PartInfo { file: string; shape: number[]; dtype: PartDtype }
 
 /** Acquisition grid the engine inferred from the ADC trajectory. */
 export interface SimGrid {
@@ -107,17 +124,55 @@ export interface SimStats {
   repetitions: number
 }
 
-/** `simulate` structured result. */
-export interface SimulateReply {
+/** One point of a Z-spectrum. `mtrAsym` is Z(-ppm) - Z(+ppm), or null where it is not defined. */
+export interface SpectrumPoint { ppm: number; z: number; mtrAsym: number | null }
+
+/** Summary numbers of one Z-spectrum. */
+export interface SpectrumStats {
+  /** Measured offsets, M0 scans excluded. */
+  points: number
+  /** Lowest and highest offset in ppm. */
+  offsetRange: [number, number]
+  /** Mz of the M0 scan; null when the sequence has none (Z is then relative to the equilibrium water magnetisation). */
+  m0: number | null
+  m0Scans: number
+  /** The lowest point of the spectrum. */
+  min: { ppm: number; z: number }
+  /** Named points, where measured: `APT` (+3.5 ppm), `NOE` (-3.5 ppm) and `MT` (the offset farthest from water, when it is at least 10 ppm away). */
+  markers: (SpectrumPoint & { name: string })[]
+  /** The largest |MTRasym| at a positive offset. */
+  mtrAsymPeak: { ppm: number; mtrAsym: number } | null
+  /** Pool names of the parameter set, water first. */
+  pools: string[]
+  /** Field strength of the parameter set in tesla. */
+  b0: number
+}
+
+interface ReplyCommon {
   resultKey: string
-  parts: Record<SimPart, PartInfo>
-  stats: SimStats
   timing: Record<string, number>
-  grid: SimGrid
   warnings: string[]
   device: string
   phantomHash: string
 }
+
+/** `simulate` result of an imaging engine. */
+export interface ImageReply extends ReplyCommon {
+  kind?: 'image'
+  parts: Record<ImagePart, PartInfo>
+  stats: SimStats
+  grid: SimGrid
+}
+
+/** `simulate` result of a spectral engine. */
+export interface SpectrumReply extends ReplyCommon {
+  kind: 'spectrum'
+  parts: Record<SpectrumPart, PartInfo>
+  spectrum: SpectrumStats
+}
+
+/** `simulate` structured result. */
+export type SimulateReply = ImageReply | SpectrumReply
 
 const HEX64 = /^[0-9a-f]{64}$/
 
@@ -142,21 +197,44 @@ function isObject(value: unknown): value is Record<string, unknown> {
  */
 export function parseSimulateReply(value: unknown): SimulateReply {
   if (!isObject(value)) throw new Error('simulate returned no structured content')
-  const { resultKey, parts, stats, grid } = value
+  const { resultKey, parts, stats, grid, kind, spectrum } = value
   if (typeof resultKey !== 'string' || !isResultKey(resultKey)) throw new Error('simulate returned no valid resultKey')
   if (!isObject(parts)) throw new Error('simulate returned no parts')
-  for (const name of SIM_PARTS) {
-    const part = parts[name]
-    if (!isObject(part) || typeof part.file !== 'string' || !/^[a-z]+\.c64$/.test(part.file) || !Array.isArray(part.shape)) {
-      throw new Error(`simulate returned no valid "${name}" part`)
-    }
+  if (kind !== undefined && kind !== 'image' && kind !== 'spectrum') throw new Error(`simulate returned an unknown result kind "${String(kind)}"`)
+  for (const name of kind === 'spectrum' ? ['spectrum'] : IMAGE_PARTS) {
+    if (!isPartInfo(parts[name])) throw new Error(`simulate returned no valid "${name}" part`)
   }
-  if (!isObject(stats) || typeof stats.signalPeak !== 'number' || !isObject(stats.tissueMeans)) throw new Error('simulate returned no valid stats')
-  if (!isObject(grid) || typeof grid.nx !== 'number' || typeof grid.ny !== 'number') throw new Error('simulate returned no valid grid')
+  if (kind === 'spectrum') {
+    if (!isObject(spectrum) || typeof spectrum.points !== 'number' || !isObject(spectrum.min) || !Array.isArray(spectrum.markers)) throw new Error('simulate returned no valid spectrum summary')
+    const shape = (parts.spectrum as PartInfo).shape
+    if (shape.length !== 2 || shape[0] !== 3 || shape[1] !== spectrum.points) throw new Error('simulate returned a spectrum part that does not match its summary')
+  } else {
+    if (!isObject(stats) || typeof stats.signalPeak !== 'number' || !isObject(stats.tissueMeans)) throw new Error('simulate returned no valid stats')
+    if (!isObject(grid) || typeof grid.nx !== 'number' || typeof grid.ny !== 'number') throw new Error('simulate returned no valid grid')
+  }
   return {
     warnings: [], timing: {}, device: 'unknown', phantomHash: '',
     ...value,
   } as unknown as SimulateReply
+}
+
+/**
+ * Whether a value describes a stored part: a plain file name whose extension matches its element type.
+ * @param value - candidate, from an engine reply or a stored `meta.json`.
+ * @returns true for a well-formed part.
+ */
+export function isPartInfo(value: unknown): value is PartInfo {
+  if (!isObject(value) || typeof value.file !== 'string' || !Array.isArray(value.shape) || !value.shape.every(n => Number.isInteger(n) && n >= 0)) return false
+  return (value.dtype === 'complex64' && /^[a-z]+\.c64$/.test(value.file)) || (value.dtype === 'float32' && /^[a-z]+\.f32$/.test(value.file))
+}
+
+/**
+ * Size of a stored part.
+ * @param part - its shape and element type.
+ * @returns the byte length of its file.
+ */
+export function partByteLength(part: Pick<PartInfo, 'shape' | 'dtype'>): number {
+  return part.shape.reduce((a, b) => a * b, 1) * DTYPE_BYTES[part.dtype]
 }
 
 /**
@@ -182,13 +260,13 @@ export function parsePhantoms(value: unknown): PhantomInfo[] {
 }
 
 /**
- * Decode a stored part into interleaved float pairs.
+ * Decode a stored part into floats: re/im interleaved for complex64, plain values for float32.
  * @param bytes - file content.
- * @param part - its shape.
- * @returns re/im interleaved values.
+ * @param part - its shape and element type.
+ * @returns the values.
  */
-export function decodePart(bytes: ArrayBuffer, part: Pick<PartInfo, 'shape'>): Float32Array {
-  const count = part.shape.reduce((a, b) => a * b, 1)
-  if (bytes.byteLength !== count * 8) throw new Error(`part has ${bytes.byteLength} bytes, expected ${count * 8}`)
+export function decodePart(bytes: ArrayBuffer, part: Pick<PartInfo, 'shape' | 'dtype'>): Float32Array {
+  const expected = partByteLength(part)
+  if (bytes.byteLength !== expected) throw new Error(`part has ${bytes.byteLength} bytes, expected ${expected}`)
   return new Float32Array(bytes)
 }

@@ -9,7 +9,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -20,7 +20,7 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type { RevisionRecord } from '@pulseos/seq-protocol'
 import type {} from '@pulseos/seq-service'
 import {
-  ENGINE_ERROR_PREFIX, isResultKey, SIM_FAILED_RECORD, SIM_PROTOCOL, SIM_RUN_RECORD,
+  ENGINE_ERROR_PREFIX, isPartInfo, isResultKey, partByteLength, SIM_FAILED_RECORD, SIM_PROTOCOL, SIM_RUN_RECORD,
   type EngineState, type PartInfo, type SimAuthor, type SimJob, type SimFailedRecord, type SimFailureKind,
   type SimPart, type SimRunRecord, type SimSettings, type SimulateReply,
 } from '@pulseos/sim-protocol'
@@ -63,6 +63,8 @@ export interface SimRequest {
   engine?: string
   phantom?: string
   settings?: SimSettings
+  /** Parameter set: a name for the record and its pulseq-cest YAML text. Unset uses the engine's `paramsFile`, if any. */
+  paramSet?: { name: string; yaml: string }
   author: SimAuthor
   /** Why, in the requester's words. */
   cause: string
@@ -84,8 +86,8 @@ export class ResultUnavailableError extends Error {
 export interface Config {
   /** Directory for results (`<dataDir>/sim/<hex>/`). Shared with the engine processes. */
   dataDir: string
-  /** Engines by ID. */
-  engines: Record<string, EngineConfig>
+  /** Engines by ID; fields left out take the engine's defaults (resolved in the constructor). */
+  engines: Record<string, Partial<EngineConfig>>
   defaultEngine: string
   defaultPhantom: string
   /** Wall-clock limit of one simulation. */
@@ -98,16 +100,47 @@ export interface Config {
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url))
 
+/**
+ * Engine fields carry no schema defaults: an engine's defaults depend on its ID (see
+ * {@link resolveEngine}), which a per-field default cannot express.
+ */
 const EngineSchema = z.object({
-  launcher: z.union(['docker', 'local', 'fake'] as const).default('docker').description('How the engine process is started.'),
-  image: z.string().default('pulseos/mrzero-mcp:dev').description('Docker image (docker launcher).'),
-  gpu: z.union([z.natural(), z.const(null)]).default(0).description('GPU index for --gpus device=N; null runs on the CPU (docker launcher).'),
-  command: z.array(z.string()).default([join(REPO, 'sims/mrzero-mcp/.venv/bin/mrzero-mcp'), 'serve']).description('Command of the local launcher.'),
-  device: z.string().default('auto').description('Device of the local launcher: auto, cpu, cuda or cuda:N.'),
-  env: z.dict(z.string()).default({}).description('Extra environment of the local launcher.'),
-  memory: z.string().default('16g').description('Container memory limit (docker launcher).'),
-  fakeDelayMs: z.natural().default(2).description('Per-line delay of the fake engine.'),
-}) as unknown as z<Partial<EngineConfig>, EngineConfig>
+  launcher: z.union(['docker', 'local', 'fake'] as const).description('How the engine process is started; default docker.'),
+  image: z.string().description('Docker image (docker launcher).'),
+  gpu: z.union([z.natural(), z.const(null)]).description('GPU index for --gpus device=N; null runs on the CPU (docker launcher).'),
+  command: z.array(z.string()).description('Command of the local launcher.'),
+  device: z.string().description('Device of the local launcher: auto, cpu, cuda or cuda:N; default auto.'),
+  env: z.dict(z.string()).description('Extra environment of the local launcher.'),
+  memory: z.string().description('Container memory limit (docker launcher).'),
+  fakeDelayMs: z.natural().description('Per-line delay of the fake engine.'),
+  defaultPhantom: z.union([z.string(), z.const(null)]).description('Phantom used when a request names none; null uses the service default.'),
+  paramsFile: z.union([z.string(), z.const(null)]).description('Absolute path of a pulseq-cest parameter-set YAML sent when a request carries none.'),
+}) as unknown as z<Partial<EngineConfig>, Partial<EngineConfig>>
+
+/** Defaults of an engine with no preset: the MRzero image on GPU 0. */
+const ENGINE_DEFAULTS: EngineConfig = {
+  launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 0, command: [join(REPO, 'sims/mrzero-mcp/.venv/bin/mrzero-mcp'), 'serve'],
+  device: 'auto', env: {}, memory: '16g', fakeDelayMs: 2, defaultPhantom: null, paramsFile: null,
+}
+
+/** What the other engines that ship in `sims/` change, by engine ID. */
+const ENGINE_PRESETS: Record<string, Partial<EngineConfig>> = {
+  bmc: {
+    image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'voxel',
+    command: [join(REPO, 'sims/bmc-mcp/.venv/bin/bmc-mcp'), 'serve'],
+  },
+}
+
+/**
+ * An engine's full configuration: the defaults, then the preset of its ID, then the configured fields.
+ * @param id - engine ID.
+ * @param configured - fields from the service configuration.
+ * @returns the configuration the launcher uses.
+ */
+export function resolveEngine(id: string, configured: Partial<EngineConfig>): EngineConfig {
+  const set = Object.fromEntries(Object.entries(configured).filter(([, value]) => value !== undefined))
+  return { ...ENGINE_DEFAULTS, ...ENGINE_PRESETS[id], ...set }
+}
 
 /** Simulation service; see the module documentation. */
 export class PulseSimService extends Service {
@@ -115,9 +148,9 @@ export class PulseSimService extends Service {
 
   static Config: z<Partial<Config>, Config> = z.object({
     dataDir: z.string().default(join(REPO, '.pulseos-data')).description('Directory for simulation results (dataDir/sim).'),
-    engines: z.dict(EngineSchema).default({ mrzero: {} as EngineConfig }).description('Simulation engines by ID.'),
+    engines: z.dict(EngineSchema).default({ mrzero: {}, bmc: {} }).description('Simulation engines by ID; `mrzero` and `bmc` have built-in defaults.'),
     defaultEngine: z.string().default('mrzero').description('Engine used when a request names none.'),
-    defaultPhantom: z.string().default('brainweb-axial').description('Phantom used when a request names none.'),
+    defaultPhantom: z.string().default('brainweb-axial').description('Phantom used when a request names none and its engine sets no defaultPhantom.'),
     timeoutMs: z.natural().min(1000).max(2_147_483_647).default(600_000).description('Wall-clock limit of one simulation.'),
     connectTimeoutMs: z.natural().min(1000).default(180_000).description('Limit for starting an engine.'),
     idleShutdownMs: z.natural().default(900_000).description('Stop an idle engine after this long; 0 keeps it running.'),
@@ -125,6 +158,7 @@ export class PulseSimService extends Service {
 
   private projection: ProjectionHandle<SimulationState> | undefined
   private readonly connections = new Map<string, EngineConnection>()
+  private readonly engineConfigs = new Map<string, EngineConfig>()
   private readonly jobs = new Map<string, { job: SimJob; controller: AbortController; resolve: (o: SimOutcome) => void; request: SimRequest; session: Session; revision: RevisionRecord }>()
   private readonly queues = new Map<string, string[]>()
   private readonly running = new Set<string>()
@@ -136,8 +170,9 @@ export class PulseSimService extends Service {
     if (config.engines[config.defaultEngine] === undefined) throw new Error(`pulseSim: defaultEngine "${config.defaultEngine}" is not configured`)
     for (const [id, engine] of Object.entries(config.engines)) {
       if (!/^[a-z][a-z0-9-]*$/.test(id)) throw new Error(`pulseSim: engine ID "${id}" must be lowercase letters, digits and dashes`)
-      const resolved = { ...(EngineSchema(engine) as EngineConfig) }
-      config.engines[id] = resolved
+      const resolved = resolveEngine(id, engine)
+      if (resolved.paramsFile !== null && !isAbsolute(resolved.paramsFile)) throw new Error(`pulseSim: paramsFile of engine "${id}" must be an absolute path, got "${resolved.paramsFile}"`)
+      this.engineConfigs.set(id, resolved)
       this.connections.set(id, new EngineConnection(id, () => launchSpec(resolved, this.resultDir, { uid: process.getuid?.() ?? 10001, gid: process.getgid?.() ?? 10001 }), {
         connectTimeoutMs: config.connectTimeoutMs, idleShutdownMs: config.idleShutdownMs, onChange: () => { this.notify('*') },
         prepare: async () => { await mkdir(this.resultDir, { recursive: true }) },
@@ -191,7 +226,8 @@ export class PulseSimService extends Service {
   /** Configured engines and their connection state. */
   engines(): EngineState[] {
     return [...this.connections.entries()].map(([id, c]) => ({
-      id, launcher: this.config.engines[id]!.launcher, status: c.status, error: c.error, info: c.info, phantoms: c.phantoms,
+      id, launcher: this.engineConfigs.get(id)!.launcher, status: c.status, error: c.error, info: c.info, phantoms: c.phantoms,
+      defaultPhantom: this.defaultPhantom(id),
     }))
   }
 
@@ -226,6 +262,18 @@ export class PulseSimService extends Service {
     }
   }
 
+  private defaultPhantom(engine: string): string {
+    return this.engineConfigs.get(engine)?.defaultPhantom ?? this.config.defaultPhantom
+  }
+
+  /** The parameter set of a request: its own, else the engine's configured file. */
+  private async paramSet(request: SimRequest): Promise<{ name: string; yaml: string } | undefined> {
+    if (request.paramSet !== undefined) return request.paramSet
+    const file = this.engineConfigs.get(request.engine!)!.paramsFile
+    if (file === null) return undefined
+    return { name: basename(file).replace(/\.ya?ml$/, ''), yaml: await readFile(file, 'utf8') }
+  }
+
   private connection(engine: string): EngineConnection {
     const connection = this.connections.get(engine)
     if (connection === undefined) throw new SimRequestError(`there is no engine "${engine}"; engines: ${[...this.connections.keys()].join(', ')}`)
@@ -248,7 +296,7 @@ export class PulseSimService extends Service {
     }
     const engine = request.engine ?? this.config.defaultEngine
     this.connection(engine)
-    const phantom = request.phantom ?? this.config.defaultPhantom
+    const phantom = request.phantom ?? this.defaultPhantom(engine)
     const sessionId = String(session.id)
     const queue = this.queues.get(engine) ?? []
     this.queues.set(engine, queue)
@@ -352,24 +400,37 @@ export class PulseSimService extends Service {
         return
       }
       const settings = canonicalSettings(request.settings ?? {})
-      const key = sha256Hex(JSON.stringify({ protocol: SIM_PROTOCOL, seqHash, engine: live.info.engine, engineVersion: live.info.engineVersion, phantom: phantom.hash, settings }))
+      let paramSet: { name: string; yaml: string } | undefined
+      try {
+        paramSet = await this.paramSet(request)
+      } catch (error) {
+        this.finish(id, { kind: 'input', message: `the parameter set of the ${job.engine} engine could not be read: ${(error as Error).message}` }, true)
+        return
+      }
+      const paramsHash = paramSet === undefined ? undefined : `sha256:${sha256Hex(paramSet.yaml)}`
+      // Without a parameter set the key has no `params` member, so results stored before parameter sets keep their keys.
+      const key = sha256Hex(JSON.stringify({
+        protocol: SIM_PROTOCOL, seqHash, engine: live.info.engine, engineVersion: live.info.engineVersion, phantom: phantom.hash, settings,
+        ...(paramsHash === undefined ? {} : { params: paramsHash }),
+      }))
       const base = {
         id, rev: revision.rev, seq: revision.seq, engine: job.engine, engineVersion: live.info.engineVersion, phantom: phantom.id, settings,
         resultKey: `sha256:${key}`, seqHash, author: request.author, cause: request.cause,
+        ...(paramSet === undefined ? {} : { paramSet: { name: paramSet.name, hash: paramsHash! } }),
       }
       const cached = await this.cachedReply(key)
       if (cached !== undefined) {
-        this.finish(id, { ...base, cached: true, device: cached.device, grid: cached.grid, stats: cached.stats, timing: cached.timing, warnings: cached.warnings }, true)
+        this.finish(id, runRecord(base, cached, true), true)
         return
       }
       await mkdir(this.resultDir, { recursive: true })
-      const reply = await connection.simulate({ seqText, seqHash, phantom: phantom.id, resultKey: key, settings }, {
+      const reply = await connection.simulate({ seqText, seqHash, phantom: phantom.id, resultKey: key, settings, ...(paramSet === undefined ? {} : { paramsYaml: paramSet.yaml }) }, {
         signal: controller.signal,
         timeoutMs: this.config.timeoutMs,
         onprogress: (progress) => { job.progress = progress; this.notify(job.sessionId) },
       })
       if (reply.resultKey !== key) throw new EngineToolError('the engine stored the result under a different key')
-      this.finish(id, { ...base, cached: false, device: reply.device, grid: reply.grid, stats: reply.stats, timing: reply.timing, warnings: reply.warnings }, true)
+      this.finish(id, runRecord(base, reply, false), true)
     } catch (error) {
       if (controller.signal.aborted) this.finish(id, { kind: 'cancelled', message: 'the simulation was cancelled' }, true)
       else if (error instanceof EngineUnavailableError) this.finish(id, { kind: 'unavailable', message: error.message }, true)
@@ -394,7 +455,7 @@ export class PulseSimService extends Service {
    * @param resultKey - `sha256:<hex>` or bare hex.
    * @returns the parts and the engine's metadata.
    */
-  async result(resultKey: string): Promise<{ parts: Record<SimPart, PartInfo>; meta: Record<string, unknown> }> {
+  async result(resultKey: string): Promise<{ parts: Partial<Record<SimPart, PartInfo>>; meta: Record<string, unknown> }> {
     const key = resultKey.replace(/^sha256:/, '')
     if (!isResultKey(key)) throw new ResultUnavailableError(`"${resultKey}" is not a result key`)
     let meta: Record<string, unknown>
@@ -403,24 +464,32 @@ export class PulseSimService extends Service {
     } catch (error) {
       throw new ResultUnavailableError(`result ${resultKey} is not in the store; simulate again`, { cause: error })
     }
-    return { parts: meta.parts as Record<SimPart, PartInfo>, meta }
+    return { parts: (meta.parts ?? {}) as Partial<Record<SimPart, PartInfo>>, meta }
   }
 
   /**
    * Bytes of one stored array.
    * @param resultKey - result key.
    * @param part - array name.
-   * @returns the part's shape and its interleaved complex64 bytes.
+   * @returns the part's shape and element type, and its bytes.
    */
   async part(resultKey: string, part: SimPart): Promise<{ info: PartInfo; bytes: Uint8Array }> {
     const { parts } = await this.result(resultKey)
     const info = parts[part]
-    if (info === undefined || !/^[a-z]+\.c64$/.test(info.file)) throw new ResultUnavailableError(`result ${resultKey} has no ${part}`)
+    if (!isPartInfo(info)) throw new ResultUnavailableError(`result ${resultKey} has no ${part}`)
     const bytes = await readFile(join(this.resultDir, resultKey.replace(/^sha256:/, ''), info.file))
-    const count = info.shape.reduce((a, b) => a * b, 1)
-    if (bytes.byteLength !== count * 8) throw new ResultUnavailableError(`stored ${part} of ${resultKey} has ${bytes.byteLength} bytes, expected ${count * 8}`)
+    const expected = partByteLength(info)
+    if (bytes.byteLength !== expected) throw new ResultUnavailableError(`stored ${part} of ${resultKey} has ${bytes.byteLength} bytes, expected ${expected}`)
     return { info, bytes }
   }
+}
+
+type RunIdentity = Omit<SimRunRecord, 'kind' | 'grid' | 'stats' | 'spectrum' | 'cached' | 'device' | 'timing' | 'warnings'>
+
+/** The run record of an engine reply (fresh or from the cache), by result kind. */
+function runRecord(base: RunIdentity, reply: SimulateReply, cached: boolean): SimRunRecord {
+  const common = { ...base, cached, device: reply.device, timing: reply.timing, warnings: reply.warnings }
+  return reply.kind === 'spectrum' ? { ...common, kind: 'spectrum', spectrum: reply.spectrum } : { ...common, grid: reply.grid, stats: reply.stats }
 }
 
 function sha256Hex(text: string): string {

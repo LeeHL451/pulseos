@@ -30,8 +30,8 @@ packages/<group>/    PulseOS DSH plugins (pnpm workspace)
   sim/protocol         pulseos.sim/1 MCP tool contract, simulation records, [[sim:...]] tokens
   sim/service          ctx.pulseSim: the MCP client of simulation engines; queue, result cache, session runs
   sim/tools            sim_run / sim_summary model tools, [[sim:...]] reference context
-  sim/viewer           Web client: right-sidebar Simulation page (image, k-space, ADC signal)
-sims/                MCP simulation engines, separate programs (mrzero-mcp: MRzero, AGPL, Docker)
+  sim/viewer           Web client: right-sidebar Simulation page (image, k-space, ADC signal; Z-spectrum, MTRasym)
+sims/                MCP simulation engines, separate programs (mrzero-mcp: MRzero, AGPL, Docker; bmc-mcp: BMCTool, MIT)
 apps/pulseos/        cordis.patch.yml: the PulseOS overlay on a DSH profile
 profiles/scanner/    scanner profile JSON files, shared by TypeScript and Python
 python/              pulseos_seq: recipes, SeqBuilder, element IDs, model JSON, build runner
@@ -87,6 +87,7 @@ pnpm run smoke:boot    # keyless: boots `dsh web` with the overlay
 pnpm run build         # viewer client bundle (needed by `web` and the browser test)
 pnpm run test:python   # pytest, python/
 pnpm run test:sim      # pytest, sims/mrzero-mcp (needs `uv sync --project sims/mrzero-mcp`; torch is large)
+pnpm run test:sim:bmc  # pytest, sims/bmc-mcp (needs `uv sync --project sims/bmc-mcp`)
 ```
 
 ## How PulseOS uses DSH

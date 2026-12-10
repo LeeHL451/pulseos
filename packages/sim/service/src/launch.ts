@@ -5,6 +5,8 @@
  *   no capabilities, `no-new-privileges`, a tmpfs scratch, and only the result directory mounted
  *   writable. The `.seq` text travels inline, so the container needs no other host path.
  * - `local`: the same server as a plain process (no Docker), e.g. the `mrzero-mcp` uv project.
+ *   Every engine server accepts `--out` and `--device`, and reads its result directory from its
+ *   own environment variable in its image, so the Docker arguments are the same for all of them.
  * - `fake`: the bundled fake engine (tests, CI).
  */
 import { fileURLToPath } from 'node:url'
@@ -26,6 +28,10 @@ export interface EngineConfig {
   memory: string
   /** Per-step delay of the fake engine, ms. */
   fakeDelayMs: number
+  /** Phantom used when a request names none; null uses the service's `defaultPhantom`. */
+  defaultPhantom: string | null
+  /** Absolute path of a pulseq-cest parameter-set YAML sent when a request carries none; null sends none. */
+  paramsFile: string | null
 }
 
 /** A resolved process to spawn. */

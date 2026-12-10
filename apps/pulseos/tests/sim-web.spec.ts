@@ -53,9 +53,10 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     ])
     scratch = mkdtempSync(join(tmpdir(), 'pulseos-sim-web-'))
     const overlay = join(scratch, 'test.patch.yml')
+    writeFileSync(join(scratch, 'wm.yaml'), 'water_pool: {f: 1.0, t1: 1.0, t2: 0.04}\nb0: 3\n')
     writeFileSync(overlay, `- id: pulseos-seq-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    confine: ${landlockAbi >= 4}\n`
       + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    engines:\n`
-      + `      fake:\n        launcher: fake\n        fakeDelayMs: 40\n      down:\n        launcher: local\n        command: [${JSON.stringify(join(scratch, 'no-such-engine'))}]\n`
+      + `      fake:\n        launcher: fake\n        fakeDelayMs: 40\n        paramsFile: ${JSON.stringify(join(scratch, 'wm.yaml'))}\n      down:\n        launcher: local\n        command: [${JSON.stringify(join(scratch, 'no-such-engine'))}]\n`
       + `- id: workspace-controller\n  config:\n    documentsDirectory: ${JSON.stringify(join(scratch, 'Documents'))}\n`)
     child = spawn(process.execPath, [join(repo, 'scripts/dsh.mjs'), 'web', '--patch', overlay, '--no-open', '--host', '127.0.0.1', '--port', '0'], {
       env: { ...process.env, DSH_HOME: join(scratch, 'home'), DEEPSEEK_BASE_URL: llm.url, DEEPSEEK_API_KEY: 'mock-key' },
@@ -103,7 +104,7 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     await panel().locator('[data-pulseos-sim-empty="no-run"]').waitFor({ timeout: 30_000 })
     await say('Simulate it on the tubes')
     await panel().getByRole('status', { name: 'Simulation progress' }).waitFor({ timeout: 30_000 })
-    await expect.poll(async () => (await panel().getByRole('status', { name: 'Simulation progress' }).textContent().catch(() => '')) ?? '', { timeout: 15_000 }).toMatch(/\d+\/64 repetitions/)
+    await expect.poll(async () => (await panel().getByRole('status', { name: 'Simulation progress' }).textContent().catch(() => '')) ?? '', { timeout: 15_000 }).toMatch(/line \d+\/64/)
     await shot('2-running')
     const image = panel().locator('canvas[role="img"]')
     await expect.poll(() => image.getAttribute('data-loaded'), { timeout: 30_000 }).toBe('true')
@@ -182,9 +183,32 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     await panel().getByRole('combobox', { name: 'Engine' }).selectOption('fake')
   }, 60_000)
 
+  it('shows a spectral result as a Z-spectrum with its named points, and MTRasym', async () => {
+    await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('voxel')
+    await panel().getByRole('button', { name: /Simulate/ }).first().click()
+    const canvas = panel().locator('canvas[role="img"]')
+    await expect.poll(() => canvas.getAttribute('aria-label'), { timeout: 30_000 }).toBe('Simulated Z-spectrum, r2, voxel')
+    await expect.poll(() => canvas.getAttribute('data-loaded'), { timeout: 15_000 }).toBe('true')
+    const rows = panel().getByRole('table', { name: 'Z-spectrum points' }).locator('tr')
+    await expect.poll(() => rows.count(), { timeout: 10_000 }).toBe(3)
+    expect(await rows.nth(0).textContent()).toContain('0 ppm')
+    expect(await rows.nth(1).textContent()).toMatch(/APT.*3\.5 ppm.*MTRasym/)
+    expect(await panel().getByRole('tab').allTextContents()).toEqual(['Z-spectrum', 'MTRasym'])
+    expect(await panel().textContent()).toContain('17 offsets · -4 to 4 ppm · 3 T · wm')
+    // The highest offset is on the left: hovering the left edge names +4 ppm.
+    const box = (await canvas.boundingBox())!
+    await page.mouse.move(box.x + 46, box.y + box.height / 2)
+    await expect.poll(() => panel().locator('[data-pulseos-sim-offset]').getAttribute('data-pulseos-sim-offset'), { timeout: 10_000 }).toBe('4')
+    await shot('10-zspectrum')
+    await panel().getByRole('tab', { name: 'MTRasym' }).click()
+    await expect.poll(() => canvas.getAttribute('aria-label')).toBe('Simulated MTRasym, r2, voxel')
+    await shot('11-mtrasym')
+    await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('tubes')
+  }, 90_000)
+
   it('follows DSH switching to light mode', async () => {
     await page.emulateMedia({ colorScheme: 'light' })
     await expect.poll(() => panel().getAttribute('data-theme'), { timeout: 10_000 }).toBe('light')
-    await shot('10-light')
+    await shot('12-light')
   })
 })
