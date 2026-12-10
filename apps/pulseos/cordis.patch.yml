@@ -18,6 +18,7 @@
       name: '../../packages/app/brand/src/index.ts'
     # Simulation (sims/README.md): engines are MCP servers; mrzero runs in Docker on GPU 0 by
     # default. Without Docker or a GPU, override `engines.mrzero` (launcher: local, gpu: null).
+    # The bmc engine (CEST/MT Z-spectra, CPU) needs a parameter set: set `engines.bmc.paramsFile`.
     - id: pulseos-sim-service
       name: '../../packages/sim/service/src/index.ts'
     - id: pulseos-sim-tools

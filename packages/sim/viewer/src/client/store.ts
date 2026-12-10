@@ -6,10 +6,11 @@ import { SIM_CANCEL_PATH, SIM_CONNECT_PATH, SIM_RESULT_PATH, SIM_RUN_PATH, SIM_S
 /** The sequence viewer's model route (`@pulseos/seq-viewer`); used to name ADC events. */
 const MODEL_PATH = '/api/pulseos.model'
 
-export type SimView = 'image' | 'kspace' | 'signal'
+/** Views of an imaging run (`image`, `kspace`, `signal`) and of a spectral run (`zspec`, `asym`). */
+export type SimView = 'image' | 'kspace' | 'signal' | 'zspec' | 'asym'
 
-/** A decoded complex array: interleaved re/im, row-major `[rows, cols]`. */
-export interface ComplexArray { rows: number; cols: number; data: Float32Array }
+/** A decoded stored array, row-major `[rows, cols]`: interleaved re/im for complex parts, plain values for the float32 `spectrum` part. */
+export interface PartArray { rows: number; cols: number; data: Float32Array }
 
 export interface SimSnapshot {
   readonly status: 'loading' | 'ready' | 'unavailable'
@@ -65,17 +66,18 @@ export function shownRun(snap: SimSnapshot): SimRunRecord | null {
  * @returns phantom IDs and titles.
  */
 export function phantomChoices(state: SimPanelState, engine: string): { id: string; title: string }[] {
-  const listed = state.engines.find(e => e.id === engine)?.phantoms
+  const found = state.engines.find(e => e.id === engine)
+  const listed = found?.phantoms
   if (listed !== null && listed !== undefined) return listed.filter(p => p.id !== 'broken').map(p => ({ id: p.id, title: p.title }))
-  const ids = [...new Set([state.defaults.phantom, ...state.runs.filter(r => r.engine === engine).map(r => r.phantom)])]
+  const ids = [...new Set([found?.defaultPhantom ?? state.defaults.phantom, ...state.runs.filter(r => r.engine === engine).map(r => r.phantom)])]
   return ids.map(id => ({ id, title: id }))
 }
 
 export class SimStore {
   private snapshot: SimSnapshot = INITIAL
   private readonly listeners = new Set<() => void>()
-  private readonly parts = new Map<string, Promise<ComplexArray>>()
-  private readonly settled = new Map<string, ComplexArray>()
+  private readonly parts = new Map<string, Promise<PartArray>>()
+  private readonly settled = new Map<string, PartArray>()
   private readonly adcNames = new Map<number, string[]>()
   private refreshTimer: ReturnType<typeof setTimeout> | undefined
   private pollTimer: ReturnType<typeof setInterval> | undefined
@@ -147,7 +149,7 @@ export class SimStore {
    * @param part - array name.
    * @returns the decoded array.
    */
-  part(resultKey: string, part: SimPart): Promise<ComplexArray> {
+  part(resultKey: string, part: SimPart): Promise<PartArray> {
     const id = `${resultKey}/${part}`
     let pending = this.parts.get(id)
     if (pending === undefined) {
@@ -156,7 +158,7 @@ export class SimStore {
         if (!response.ok) throw await failure(response)
         const shape = (response.headers.get(SHAPE_HEADER) ?? '').split(',').map(Number)
         const [rows = 0, cols = 1] = shape
-        return { rows, cols, data: decodePart(await response.arrayBuffer(), { shape }) }
+        return { rows, cols, data: decodePart(await response.arrayBuffer(), { shape, dtype: part === 'spectrum' ? 'float32' : 'complex64' }) }
       })()
       pending.then((array) => { this.settled.set(id, array); this.set({ loaded: this.snapshot.loaded + 1 }) }, (error: Error) => {
         this.parts.delete(id)
@@ -168,7 +170,7 @@ export class SimStore {
   }
 
   /** A loaded array, or undefined (and a load is started). */
-  loadedPart(resultKey: string, part: SimPart): ComplexArray | undefined {
+  loadedPart(resultKey: string, part: SimPart): PartArray | undefined {
     const found = this.settled.get(`${resultKey}/${part}`)
     if (found === undefined) void this.part(resultKey, part).catch(() => undefined)
     return found
