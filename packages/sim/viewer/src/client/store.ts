@@ -10,8 +10,11 @@ const MODEL_PATH = '/api/pulseos.model'
 /** Views of an imaging run (`image`, `kspace`, `signal`) and of a spectral run (`zspec`, `asym`). */
 export type SimView = 'image' | 'kspace' | 'signal' | 'zspec' | 'asym'
 
-/** A decoded stored array, row-major `[rows, cols]`: interleaved re/im for complex parts, plain values for the float32 `spectrum` part. */
-export interface PartArray { rows: number; cols: number; data: Float32Array }
+/** A decoded stored array, row-major `[rows, cols]` (`shape` has every axis): interleaved re/im for complex parts, plain values for float32 parts. */
+export interface PartArray { rows: number; cols: number; data: Float32Array; shape?: number[] }
+
+/** Parts stored as float32 (the spectral ones); the others are complex64. */
+const FLOAT_PARTS: ReadonlySet<SimPart> = new Set(['spectrum', 'tissues', 'maps'])
 
 export interface SimSnapshot {
   readonly status: 'loading' | 'ready' | 'unavailable'
@@ -90,10 +93,11 @@ export function targetRev(snap: SimSnapshot): number | null {
  * The set a simulation of a phantom uses when the picker names none.
  * @param state - panel state.
  * @param phantom - phantom ID.
+ * @param engine - engine ID; an `<engine>/<phantom>` default wins over the phantom's.
  * @returns the set ID, or undefined when the phantom has no default.
  */
-export function defaultParams(state: SimPanelState, phantom: string): string | undefined {
-  return state.defaults.params[phantom]
+export function defaultParams(state: SimPanelState, phantom: string, engine: string): string | undefined {
+  return state.defaults.params[`${engine}/${phantom}`] ?? state.defaults.params[phantom]
 }
 
 /**
@@ -211,7 +215,7 @@ export class SimStore {
         if (!response.ok) throw await failure(response)
         const shape = (response.headers.get(SHAPE_HEADER) ?? '').split(',').map(Number)
         const [rows = 0, cols = 1] = shape
-        return { rows, cols, data: decodePart(await response.arrayBuffer(), { shape, dtype: part === 'spectrum' ? 'float32' : 'complex64' }) }
+        return { rows, cols, shape, data: decodePart(await response.arrayBuffer(), { shape, dtype: FLOAT_PARTS.has(part) ? 'float32' : 'complex64' }) }
       })()
       pending.then((array) => { this.settled.set(id, array); this.set({ loaded: this.snapshot.loaded + 1 }) }, (error: Error) => {
         this.parts.delete(id)

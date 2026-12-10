@@ -54,7 +54,7 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     scratch = mkdtempSync(join(tmpdir(), 'pulseos-sim-web-'))
     const overlay = join(scratch, 'test.patch.yml')
     writeFileSync(overlay, `- id: pulseos-seq-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    confine: ${landlockAbi >= 4}\n`
-      + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    defaultParams: { brainweb-axial: brainweb-3t, tubes: tubes-3t, voxel: brainweb-3t-wm }\n    engines:\n`
+      + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    defaultParams: { brainweb-axial: brainweb-3t, tubes: tubes-3t, voxel: brainweb-3t-wm, brain-cest: brainweb-3t }\n    engines:\n`
       + `      fake:\n        launcher: fake\n        fakeDelayMs: 40\n      down:\n        launcher: local\n        command: [${JSON.stringify(join(scratch, 'no-such-engine'))}]\n`
       + `- id: workspace-controller\n  config:\n    documentsDirectory: ${JSON.stringify(join(scratch, 'Documents'))}\n`)
     child = spawn(process.execPath, [join(repo, 'scripts/dsh.mjs'), 'web', '--patch', overlay, '--no-open', '--host', '127.0.0.1', '--port', '0'], {
@@ -247,12 +247,35 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     await panel().getByRole('tab', { name: 'MTRasym' }).click()
     await expect.poll(() => canvas.getAttribute('aria-label')).toBe('Simulated MTRasym, r2, voxel')
     await shot('11-mtrasym')
+    await panel().getByRole('tab', { name: 'Z-spectrum' }).click()
+  }, 90_000)
+
+  it('maps a 3D spectral run slice by slice and plots the Z-spectrum of the voxel under the pointer', async () => {
+    await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('brain-cest')
+    await panel().getByRole('button', { name: /Simulate/ }).first().click()
+    const map = panel().locator('canvas[aria-label^="Simulated Z map"]')
+    await expect.poll(() => map.getAttribute('data-loaded'), { timeout: 30_000 }).toBe('true')
+    expect(await map.getAttribute('aria-label')).toBe('Simulated Z map at 3.5 ppm, slice 1, r2, brain-cest')
+    const plot = panel().locator('canvas[aria-label^="Simulated Z-spectrum"]')
+    expect(await plot.getAttribute('aria-label')).toBe('Simulated Z-spectrum, r2, brain-cest')
+    // The fake brain is wm in the middle, gm around it, csf outside.
+    const box = (await map.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2 + 1, box.y + box.height / 2 + 1)
+    await expect.poll(() => plot.getAttribute('aria-label'), { timeout: 10_000 }).toMatch(/^Simulated Z-spectrum, r2, brain-cest, voxel 6,5,0 · wm 100%$/)
+    await shot('12-voxel-wm')
+    await page.mouse.move(box.x + box.width * 11.5 / 12, box.y + box.height / 2 + 1)
+    await expect.poll(() => plot.getAttribute('aria-label'), { timeout: 10_000 }).toMatch(/· csf 100%$/)
+    expect(await panel().locator('[data-pulseos-sim-voxel]').textContent()).toContain('csf 100%')
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height + 40)
+    await expect.poll(() => plot.getAttribute('aria-label')).toBe('Simulated Z-spectrum, r2, brain-cest')
+    await panel().getByRole('slider', { name: 'Slice' }).fill('3')
+    await expect.poll(() => map.getAttribute('aria-label')).toBe('Simulated Z map at 3.5 ppm, slice 4, r2, brain-cest')
     await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('tubes')
   }, 90_000)
 
   it('follows DSH switching to light mode', async () => {
     await page.emulateMedia({ colorScheme: 'light' })
     await expect.poll(() => panel().getAttribute('data-theme'), { timeout: 10_000 }).toBe('light')
-    await shot('12-light')
+    await shot('13-light')
   })
 })

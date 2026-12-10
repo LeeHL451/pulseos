@@ -1,8 +1,8 @@
 /** The Simulation page body. */
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ImageRunRecord, SimRunRecord, SpectrumRunRecord } from '@pulseos/sim-protocol'
 import type { SimPanelState } from '../routes.ts'
-import { DARK, LIGHT, linePeak, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, type Palette, type PixelMode, type SpectrumCurve } from './draw.ts'
+import { busiestSlice, cestMap, DARK, LIGHT, linePeak, mapDims, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, voxelSpectrum, voxelWeights, type Palette, type PixelMode, type Spectrum, type SpectrumCurve, type TissueSpectra } from './draw.ts'
 import { defaultParams, paramChoices, phantomChoices, shownRun, targetRev, type PartArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
 import type { SchemeSource } from './theme.ts'
 import styles from './panel.module.css'
@@ -64,7 +64,7 @@ function timingText(timing: Record<string, number>): string {
 
 function runLabel(run: SimRunRecord, state: SimPanelState): string {
   const set = run.params?.set
-  return `r${run.rev} · ${run.phantom}${set === undefined || set === defaultParams(state, run.phantom) ? '' : ` · ${set}`}${run.engine === state.defaults.engine ? '' : ` · ${run.engine}`}`
+  return `r${run.rev} · ${run.phantom}${set === undefined || set === defaultParams(state, run.phantom, run.engine) ? '' : ` · ${set}`}${run.engine === state.defaults.engine ? '' : ` · ${run.engine}`}`
 }
 
 const SYNC_HINT = 'Not downloaded yet. Run `pnpm run sim-library:sync`, then reload.'
@@ -118,7 +118,7 @@ export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
       )}
       {failure !== null && failure.error.kind !== 'unavailable' && (
         <div className={styles.bannerBad} role="alert" data-pulseos-sim-failed="">
-          <span>Simulation of r{failure.rev} on {failure.phantom}{failure.params !== undefined && failure.params !== defaultParams(state!, failure.phantom) ? ` with ${failure.params}` : ''} {failure.error.kind === 'cancelled' ? 'was cancelled' : `failed (${failure.error.kind})`}: {failure.error.message}</span>
+          <span>Simulation of r{failure.rev} on {failure.phantom}{failure.params !== undefined && failure.params !== defaultParams(state!, failure.phantom, failure.engine) ? ` with ${failure.params}` : ''} {failure.error.kind === 'cancelled' ? 'was cancelled' : `failed (${failure.error.kind})`}: {failure.error.message}</span>
           <button type="button" className={styles.linkButton} onClick={() => { void store.simulate({ rev: failure.rev, phantom: failure.phantom, engine: failure.engine, params: failure.params ?? null }) }}>Retry</button>
         </div>
       )}
@@ -144,7 +144,7 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
   const engine = state.engines.find(e => e.id === engineId)
   const phantom = snap.pick.phantom ?? engine?.defaultPhantom ?? state.defaults.phantom
   const sets = paramChoices(state, phantom)
-  const params = snap.pick.params ?? defaultParams(state, phantom) ?? ''
+  const params = snap.pick.params ?? defaultParams(state, phantom, engineId) ?? ''
   const dot = engine?.status === 'ready' ? styles.ok : engine?.status === 'unavailable' ? styles.bad : engine?.status === 'starting' ? styles.chg : styles.faintDot
   return (
     <div className={styles.toolbar} role="toolbar" aria-label="Simulation toolbar">
@@ -168,7 +168,7 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
           {params === '' && <option value="" disabled>choose a set</option>}
           {sets.map(set => (
             <option key={set.id} value={set.id} disabled={!set.available} title={set.available ? set.description : SYNC_HINT}>
-              {set.id === defaultParams(state, phantom) ? `${set.title} (default)` : set.title}
+              {set.id === defaultParams(state, phantom, engineId) ? `${set.title} (default)` : set.title}
             </option>
           ))}
         </select>
@@ -293,11 +293,23 @@ function ImageBody({ run, store, palette, view, phase }: { run: ImageRunRecord; 
 
 const asPercent = (value: number) => `${num(value * 100)}%`
 
+/** The voxel under the pointer on a CEST map: its indices, its own spectrum and a label. */
+interface HoveredVoxel { at: [number, number, number]; spectrum: Spectrum | undefined; label: string }
+
 function SpectrumBody({ run, store, palette, curve }: { run: SpectrumRunRecord; store: SimStore; palette: Palette; curve: SpectrumCurve }) {
   const { min, markers } = run.spectrum
+  const [voxel, setVoxel] = useState<HoveredVoxel | null>(null)
+  useEffect(() => { setVoxel(null) }, [run.resultKey])
   return (
     <>
-      <SpectrumView run={run} store={store} palette={palette} curve={curve} />
+      {run.spectrum.tissues === undefined
+        ? <SpectrumView run={run} store={store} palette={palette} curve={curve} voxel={null} />
+        : (
+            <div className={styles.split}>
+              <CestMapView run={run} store={store} palette={palette} curve={curve} onVoxel={setVoxel} />
+              <SpectrumView run={run} store={store} palette={palette} curve={curve} voxel={voxel} />
+            </div>
+          )}
       <table className={styles.tissues} aria-label="Z-spectrum points">
         <tbody>
           <tr>
@@ -322,7 +334,106 @@ function SpectrumBody({ run, store, palette, curve }: { run: SpectrumRunRecord; 
 
 const PLOT = { left: 44, right: 16, top: 10, bottom: 30 }
 
-function SpectrumView({ run, store, palette, curve }: { run: SpectrumRunRecord; store: SimStore; palette: Palette; curve: SpectrumCurve }) {
+const nearestOffset = (spectrum: Spectrum, ppm: number) => [...spectrum.offsets.keys()].reduce((best, i) => (Math.abs(spectrum.offsets[i]! - ppm) < Math.abs(spectrum.offsets[best]! - ppm) ? i : best), 0)
+
+/**
+ * One axial slice of a 3D phantom, coloured by each voxel's Z (or MTRasym) at one offset. Hovering a
+ * voxel hands its own spectrum (its tissues' spectra mixed by their weights in it) to the plot.
+ */
+function CestMapView({ run, store, palette, curve, onVoxel }: { run: SpectrumRunRecord; store: SimStore; palette: Palette; curve: SpectrumCurve; onVoxel: (voxel: HoveredVoxel | null) => void }) {
+  useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
+  const array = store.loadedPart(run.resultKey, 'spectrum')
+  const tissuePart = store.loadedPart(run.resultKey, 'tissues')
+  const mapsPart = store.loadedPart(run.resultKey, 'maps')
+  const parts: TissueSpectra | undefined = useMemo(() => (tissuePart !== undefined && mapsPart !== undefined ? { tissues: tissuePart, maps: mapsPart } : undefined), [tissuePart, mapsPart])
+  const spectrum = useMemo(() => (array === undefined ? undefined : spectrumOf(array)), [array])
+  const names = run.spectrum.tissues ?? []
+  const meanOf = run.spectrum.meanOf
+  const [box, size] = useSize<HTMLDivElement>()
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [pickedSlice, setSlice] = useState<number | null>(null)
+  const [pickedOffset, setOffset] = useState<number | null>(null)
+  const dims = parts === undefined ? undefined : mapDims(parts)
+  const defaultSlice = useMemo(() => (parts === undefined ? 0 : busiestSlice(parts, (meanOf ?? []).map(n => names.indexOf(n)).filter(i => i >= 0))), [parts, meanOf, names])
+  const slice = Math.min(pickedSlice ?? defaultSlice, (dims?.[2] ?? 1) - 1)
+  const offset = pickedOffset ?? (spectrum === undefined ? 0 : nearestOffset(spectrum, 3.5))
+  const map = useMemo(() => (parts === undefined || spectrum === undefined ? undefined : cestMap(spectrum, parts, slice, offset, curve)), [parts, spectrum, slice, offset, curve])
+  const side = Math.max(0, Math.floor(Math.min(size.width, size.height) - 8))
+  useEffect(() => {
+    const element = canvas.current
+    if (element === null || side === 0) return
+    const g = prepareCanvas(element, side, side)
+    if (g === null) return
+    g.fillStyle = palette.bg
+    g.fillRect(0, 0, side, side)
+    if (map === undefined) return
+    const [low, high] = map.range
+    const rgba = new Uint8ClampedArray(map.nx * map.ny * 4)
+    for (let y = 0; y < map.ny; y++) {
+      for (let x = 0; x < map.nx; x++) {
+        const value = map.values[y * map.nx + x]!
+        if (Number.isNaN(value)) continue
+        // Anterior (high y) at the top.
+        const i = ((map.ny - 1 - y) * map.nx + x) * 4
+        const level = high > low ? Math.round((value - low) / (high - low) * 255) : 128
+        rgba[i] = level
+        rgba[i + 1] = level
+        rgba[i + 2] = level
+        rgba[i + 3] = 255
+      }
+    }
+    const bitmap = document.createElement('canvas')
+    bitmap.width = map.nx
+    bitmap.height = map.ny
+    bitmap.getContext('2d')!.putImageData(new ImageData(rgba, map.nx, map.ny), 0, 0)
+    g.imageSmoothingEnabled = false
+    g.drawImage(bitmap, 0, 0, side, side)
+  }, [map, side, palette])
+  const what = curve === 'z' ? 'Z' : 'MTRasym'
+  const ppm = spectrum?.offsets[offset]
+  const sorted = spectrum === undefined ? [] : [...spectrum.offsets.keys()].toSorted((a, b) => spectrum.offsets[b]! - spectrum.offsets[a]!)
+  return (
+    <div className={styles.mapColumn}>
+      <div className={styles.mapControls}>
+        <label className={styles.chipBox}>
+          offset
+          <select className={styles.select} aria-label="Map offset" value={offset} onChange={(e) => { setOffset(Number(e.target.value)) }}>
+            {sorted.map(i => <option key={i} value={i}>{num(spectrum!.offsets[i]!)} ppm</option>)}
+          </select>
+        </label>
+        <label className={styles.chipBox}>
+          slice
+          <input type="range" aria-label="Slice" min={0} max={Math.max(0, (dims?.[2] ?? 1) - 1)} value={slice} disabled={dims === undefined}
+            onChange={(e) => { setSlice(Number(e.target.value)) }} />
+          <span className={styles.mono}>{slice + 1}/{dims?.[2] ?? 1}</span>
+        </label>
+        {map !== undefined && <span className={`${styles.mono} ${styles.muted}`}>{what} {curve === 'z' ? num(map.range[0]) : asPercent(map.range[0])} – {curve === 'z' ? num(map.range[1]) : asPercent(map.range[1])}</span>}
+      </div>
+      <div className={styles.canvasBox} ref={box}>
+        <canvas
+          ref={canvas} role="img" aria-label={`Simulated ${what} map at ${ppm === undefined ? '?' : num(ppm)} ppm, slice ${slice + 1}, r${run.rev}, ${run.phantom}`}
+          data-loaded={map === undefined ? 'false' : 'true'}
+          onMouseMove={(e) => {
+            if (map === undefined || parts === undefined || spectrum === undefined || side === 0) return
+            const rect = e.currentTarget.getBoundingClientRect()
+            const x = Math.floor((e.clientX - rect.left) / side * map.nx)
+            const y = map.ny - 1 - Math.floor((e.clientY - rect.top) / side * map.ny)
+            if (x < 0 || y < 0 || x >= map.nx || y >= map.ny) return
+            const at: [number, number, number] = [x, y, slice]
+            const weights = voxelWeights(parts, at)
+            const total = weights.reduce((a, b) => a + b, 0)
+            const mix = weights.map((w, t) => [names[t] ?? `t${t}`, w / (total || 1)] as const).filter(([, w]) => w >= 0.05).toSorted((a, b) => b[1] - a[1])
+            onVoxel({ at, spectrum: voxelSpectrum(spectrum, parts, at), label: `voxel ${x},${y},${slice}${mix.length === 0 ? ' · background' : ` · ${mix.map(([n, w]) => `${n} ${Math.round(w * 100)}%`).join(' ')}`}` })
+          }}
+          onMouseLeave={() => { onVoxel(null) }}
+        />
+        {map === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}
+      </div>
+    </div>
+  )
+}
+
+function SpectrumView({ run, store, palette, curve, voxel }: { run: SpectrumRunRecord; store: SimStore; palette: Palette; curve: SpectrumCurve; voxel: HoveredVoxel | null }) {
   useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
   const array = store.loadedPart(run.resultKey, 'spectrum')
   const [box, size] = useSize<HTMLDivElement>()
@@ -331,8 +442,11 @@ function SpectrumView({ run, store, palette, curve }: { run: SpectrumRunRecord; 
   const width = Math.max(0, Math.floor(size.width))
   const height = Math.max(0, Math.floor(size.height))
   const plot = { width: Math.max(1, width - PLOT.left - PLOT.right), height: Math.max(1, height - PLOT.top - PLOT.bottom) }
-  const spectrum = array === undefined ? undefined : spectrumOf(array)
+  const mean = array === undefined ? undefined : spectrumOf(array)
+  // Over a voxel of the map, the plot shows that voxel's spectrum, with the reported mean behind it.
+  const spectrum = voxel?.spectrum ?? mean
   const trace = spectrum === undefined ? undefined : spectrumTrace(spectrum, curve, plot)
+  const meanTrace = voxel?.spectrum === undefined || mean === undefined ? undefined : spectrumTrace(mean, curve, plot)
   const markers = run.spectrum.markers
   useEffect(() => {
     const element = canvas.current
@@ -386,6 +500,20 @@ function SpectrumView({ run, store, palette, curve }: { run: SpectrumRunRecord; 
       g.fillText(marker.name, Math.min(Math.max(xOf(marker.ppm), PLOT.left + 14), PLOT.left + plot.width - 14), PLOT.top + 10)
     }
     g.setLineDash([])
+    if (meanTrace !== undefined && meanTrace.points.length > 0) {
+      // The mean, on the voxel's axes (its own range may differ slightly).
+      g.strokeStyle = palette.muted
+      g.lineWidth = 1
+      g.setLineDash([4, 3])
+      g.beginPath()
+      meanTrace.points.forEach((p, i) => {
+        const x = xOf(p.ppm)
+        const y = Math.min(Math.max(yOf(p.value), PLOT.top), PLOT.top + plot.height)
+        if (i === 0) g.moveTo(x, y); else g.lineTo(x, y)
+      })
+      g.stroke()
+      g.setLineDash([])
+    }
     g.strokeStyle = palette.accent
     g.fillStyle = palette.accent
     g.lineWidth = 1.5
@@ -397,13 +525,13 @@ function SpectrumView({ run, store, palette, curve }: { run: SpectrumRunRecord; 
       g.arc(PLOT.left + p.x, PLOT.top + p.y, p.index === hover ? 4 : 2, 0, 2 * Math.PI)
       g.fill()
     }
-  }, [trace, width, height, plot.width, plot.height, palette, hover, curve, markers])
+  }, [trace, meanTrace, width, height, plot.width, plot.height, palette, hover, curve, markers])
   const hovered = hover === null || trace === undefined ? undefined : trace.points.find(p => p.index === hover)
   const what = curve === 'z' ? 'Z-spectrum' : 'MTRasym'
   return (
     <div className={styles.canvasBox} ref={box}>
       <canvas
-        ref={canvas} role="img" aria-label={`Simulated ${what}, r${run.rev}, ${run.phantom}`} data-loaded={array === undefined ? 'false' : 'true'}
+        ref={canvas} role="img" aria-label={`Simulated ${what}, r${run.rev}, ${run.phantom}${voxel === null ? '' : `, ${voxel.label}`}`} data-loaded={array === undefined ? 'false' : 'true'}
         onMouseMove={(e) => {
           if (trace === undefined || trace.points.length === 0) return
           const x = e.clientX - e.currentTarget.getBoundingClientRect().left - PLOT.left
@@ -417,6 +545,11 @@ function SpectrumView({ run, store, palette, curve }: { run: SpectrumRunRecord; 
           <div className={styles.muted}>
             Z {num(spectrum.z[hovered.index]!)}{Number.isNaN(spectrum.asym[hovered.index]!) ? '' : ` · MTRasym ${asPercent(spectrum.asym[hovered.index]!)}`}
           </div>
+        </div>
+      )}
+      {voxel !== null && (
+        <div className={`${styles.voxelLabel} ${styles.mono}`} data-pulseos-sim-voxel={voxel.at.join(',')}>
+          {voxel.label}{voxel.spectrum === undefined ? ' · no signal' : ''} <span className={styles.muted}>(dashed: {run.spectrum.meanOf?.join('+') ?? 'mean'} mean)</span>
         </div>
       )}
       {array === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}

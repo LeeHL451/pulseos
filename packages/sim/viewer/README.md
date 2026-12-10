@@ -59,6 +59,8 @@ A spectral run (engine `bmc`) replaces the view tabs and the tissue table:
 | Z-spectrum | Z = Mz / M0 against the offset, from 0 to 1, with the highest offset on the left. Dashed lines mark the named points. Hovering names the nearest offset with its Z and MTRasym. |
 | MTRasym | Z(−Δ) − Z(+Δ) at the offsets Δ ≥ 0 whose mirror was measured, in percent, with a zero line |
 
+**3D spectral runs** (`bmc` on `brainweb-3d`, whose result has `tissues` and `maps` parts): the view splits in two. On the left, one axial slice coloured by each voxel's Z (or MTRasym, following the tab) at one offset, with an offset picker (default nearest +3.5 ppm) and a slice slider (default the slice with the most gray and white matter). On the right, the plot. Hovering a voxel plots that voxel's own Z-spectrum, its tissues' spectra mixed by their weights in it, over the dashed gm+wm mean, and labels the voxel with its tissue mix. Leaving the map returns to the mean.
+
 Below the plot a table lists the minimum and the `APT`, `NOE` and `MT` points. The footer gives the number of offsets, their range, B0 and the parameter set's name. The tabs follow the kind of the shown run.
 
 **Chat**

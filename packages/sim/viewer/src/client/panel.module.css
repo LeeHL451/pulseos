@@ -55,6 +55,11 @@ span.chg.dot, .dot.chg { background: var(--chg); }
 .result { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .canvasBox { position: relative; flex: 1; min-height: 160px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .canvasBox canvas { display: block; }
+.split { flex: 1; display: flex; gap: 8px; min-height: 0; }
+.split > .mapColumn, .split > .canvasBox { flex: 1 1 0; min-width: 0; }
+.mapColumn { display: flex; flex-direction: column; min-height: 0; }
+.mapControls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 4px 10px; }
+.voxelLabel { position: absolute; left: 50px; bottom: 34px; padding: 2px 6px; background: var(--panel2); border: 1px solid var(--line2); border-radius: var(--r); font-size: 11px; pointer-events: none; }
 .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .tooltip { position: absolute; z-index: 2; max-width: 260px; padding: 5px 8px; background: var(--panel2); border: 1px solid var(--line2); border-radius: var(--r); pointer-events: none; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); font-size: 12px; }
 .tissues { margin: 0 10px; border-collapse: collapse; font-size: 12px; }
