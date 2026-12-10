@@ -17,6 +17,7 @@ from typing import Callable
 import numpy as np
 import torch
 
+from .params import ParamsError, apply_params, resolve_params
 from .phantoms import PhantomMaps
 
 MAX_RESOLUTION = 256
@@ -76,6 +77,7 @@ class Result:
     timing: dict[str, float]
     grid: dict
     warnings: list[str] = field(default_factory=list)
+    params: dict | None = None
 
 
 @contextmanager
@@ -143,9 +145,18 @@ def _tissue_means(phantom: PhantomMaps, image: np.ndarray, fov: list[float]) -> 
 
 
 def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: str,
-             progress: Callable[[int, int], None]) -> Result:
+             progress: Callable[[int, int], None], params: dict | None = None) -> Result:
     import MRzeroCore as mr0
 
+    warnings: list[str] = []
+    applied = None
+    if params is not None:
+        try:
+            applied = resolve_params(params, phantom)
+        except ParamsError as error:
+            raise SimulationError(str(error)) from error
+        phantom = apply_params(phantom, applied.tissues)
+        warnings.extend(applied.warnings)
     timing: dict[str, float] = {}
     t = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="mrzero-") as scratch:
@@ -205,7 +216,6 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
     if noise_std > 0:
         generator = torch.Generator().manual_seed(0)
         signal = signal + noise_std * torch.complex(torch.randn(signal.shape, generator=generator), torch.randn(signal.shape, generator=generator)) / np.sqrt(2)
-    warnings: list[str] = []
     if grid["cartesian"]:
         kgrid = np.zeros((ny, nx), np.complex64)
         kgrid[grid["iy"], grid["ix"]] = signal.numpy()
@@ -237,7 +247,7 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
     arrays = {"signal": sig, "kspace": kgrid.astype(np.complex64), "image": image.astype(np.complex64)}
     return Result(arrays=arrays, stats=stats, timing=timing,
                   grid={"nx": nx, "ny": ny, "fov": grid["fov"], "cartesian": grid["cartesian"], "samplesPerAdc": samples, "adcCount": len(sig)},
-                  warnings=warnings)
+                  warnings=warnings, params=None if applied is None else applied.reply())
 
 
 def write_result(root: Path, key: str, result: Result, meta: dict) -> dict:
