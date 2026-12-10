@@ -1,0 +1,24 @@
+{
+  "id": "phantoms--creatine--creatine_3T_pH6.4_T22C_bmsim",
+  "title": "creatine_3T_pH6.4_T22C_bmsim (phantoms/creatine)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/phantoms/creatine/creatine_3T_pH6.4_T22C_bmsim.yaml",
+    "sha256": "2f3d0c817f0fc0858dd92719e45d5d203099bdf237ff23161e2ec0f50564a11e"
+  },
+  "references": [
+    {
+      "citation": "Creatine phantom paper cited in the YAML header (no author given)",
+      "doi": "10.1002/mrm.28433"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "creatine"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/phantoms/creatine/creatine_3T_pH6.4_T22C_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

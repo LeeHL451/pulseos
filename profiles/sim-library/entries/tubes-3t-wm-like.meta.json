@@ -1,0 +1,25 @@
+{
+  "id": "tubes-3t-wm-like",
+  "title": "Tubes phantom vial wm-like at 3 T",
+  "source": {
+    "kind": "pulseos"
+  },
+  "references": [
+    {
+      "citation": "TUBES in sims/mrzero-mcp/src/mrzero_mcp/phantoms.py; its values equal MRzero-Core 1.6.0 brainweb_data.json \"wm\" at 3 T"
+    },
+    {
+      "citation": "MRzero-Core 1.6.0, MRzeroCore/phantom/brainweb/brainweb_data.json: props[\"3\"] (T1, T2 at 3 T) and density (proton density relative to water)"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm-like"
+    ],
+    "fieldStrengthT": 3,
+    "phantoms": [
+      "tubes"
+    ]
+  },
+  "notes": "Numbers copied unchanged from phantoms.py: T1 0.83 s, T2 0.075 s, PD 0.7. Same numbers as BrainWeb wm. Vial position and radius belong to the phantom, not to this entry."
+}

@@ -5,7 +5,7 @@ import type { SimSettings } from '@pulseos/sim-protocol'
 import { applySimRecord, canonicalSettings, resolveEngine, type SimulationState } from '../src/index.ts'
 import { launchSpec, type EngineConfig } from '../src/launch.ts'
 
-const engine: EngineConfig = { launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 2, command: ['mrzero-mcp', 'serve'], device: 'cuda:1', env: { MRZERO_PHANTOMS: '/p' }, memory: '8g', fakeDelayMs: 0, defaultPhantom: null, paramsFile: null }
+const engine: EngineConfig = { launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 2, command: ['mrzero-mcp', 'serve'], device: 'cuda:1', env: { MRZERO_PHANTOMS: '/p' }, memory: '8g', fakeDelayMs: 0, defaultPhantom: null }
 
 describe('launchSpec', () => {
   it('runs Docker hardened: no network, read-only root, non-root, no capabilities, one writable mount', () => {
@@ -35,13 +35,13 @@ describe('launchSpec', () => {
 
 describe('resolveEngine', () => {
   it('gives an unknown engine the MRzero defaults and the bmc engine its own image, CPU and phantom', () => {
-    expect(resolveEngine('mrzero', {})).toMatchObject({ launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 0, defaultPhantom: null, paramsFile: null })
-    expect(resolveEngine('bmc', {})).toMatchObject({ launcher: 'docker', image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'voxel' })
+    expect(resolveEngine('mrzero', {})).toMatchObject({ launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 0, defaultPhantom: null })
+    expect(resolveEngine('bmc', {})).toMatchObject({ launcher: 'docker', image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'brainweb-3d' })
     expect(resolveEngine('bmc', {}).command.join(' ')).toMatch(/sims\/bmc-mcp\/\.venv\/bin\/bmc-mcp serve$/)
   })
 
   it('lets configured fields win, including an explicit null, and ignores unset ones', () => {
-    expect(resolveEngine('bmc', { launcher: 'local', paramsFile: '/p/wm.yaml', image: undefined } as unknown as Partial<EngineConfig>)).toMatchObject({ launcher: 'local', paramsFile: '/p/wm.yaml', image: 'pulseos/bmc-mcp:dev' })
+    expect(resolveEngine('bmc', { launcher: 'local', memory: '4g', image: undefined } as unknown as Partial<EngineConfig>)).toMatchObject({ launcher: 'local', memory: '4g', image: 'pulseos/bmc-mcp:dev' })
     expect(resolveEngine('mrzero', { gpu: null }).gpu).toBeNull()
   })
 })

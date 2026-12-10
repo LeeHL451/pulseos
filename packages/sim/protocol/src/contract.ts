@@ -65,6 +65,24 @@ export interface SimSettings {
   /** Use the phantom's B0 / B1 maps. */
   b0?: boolean
   b1?: boolean
+  /** Axial slice of a 3D phantom for a 2D sequence, in mm from the phantom's centre (MRzero). */
+  slice?: number
+}
+
+/** One library entry as sent to an engine: the pulseq-cest YAML text, unchanged. */
+export interface ParamEntry {
+  id: string
+  yaml: string
+}
+
+/** A resolved parameter set: the tissue parameters an engine simulates with. */
+export interface SimParams {
+  /** Parameter-set ID. */
+  set: string
+  /** `sha256:<hex>` over the sorted [tissue, sha256(yaml)] pairs; not over IDs or titles. Part of the result cache key. */
+  hash: string
+  /** Tissue name, or `*` for every tissue not named. */
+  tissues: Record<string, ParamEntry>
 }
 
 /** `simulate` arguments. */
@@ -75,20 +93,23 @@ export interface SimulateArgs {
   /** 64 lowercase hex digits: the result directory name. */
   resultKey: string
   settings?: SimSettings
-  /** Parameter set as pulseq-cest YAML text (`water_pool`, `mt_pool`, `cest_pool`, `b0`, ...). */
-  paramsYaml?: string
+  /** Tissue parameters as pulseq-cest YAML text per tissue; engines that take none ignore it. */
+  params?: SimParams
 }
 
 /** Names of the stored arrays of an image result. */
 export type ImagePart = 'signal' | 'kspace' | 'image'
 export const IMAGE_PARTS: readonly ImagePart[] = ['image', 'kspace', 'signal']
 /**
- * The stored array of a spectrum result: float32 `[3, n]` with rows offset (ppm), Z = Mz / M0 and
- * MTRasym (NaN where the mirrored offset was not measured), in acquisition order.
+ * Stored arrays of a spectrum result, all float32. `spectrum` is `[3, n]` with rows offset (ppm),
+ * Z = Mz / M0 and MTRasym (NaN where the mirrored offset was not measured), in acquisition order.
+ * A phantom with tissue maps adds `tissues`, Z per tissue `[T, n]` (same offsets), and `maps`, the
+ * proton-density-weighted tissue fractions `[T, nz, ny, nx]`; tissues in `SpectrumStats.tissues`
+ * order. A voxel's Z is sum_t(maps[t] * tissues[t]) / sum_t(maps[t]).
  */
-export type SpectrumPart = 'spectrum'
+export type SpectrumPart = 'spectrum' | 'tissues' | 'maps'
 export type SimPart = ImagePart | SpectrumPart
-export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum']
+export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum', 'tissues', 'maps']
 
 /** Bytes per element of each stored element type. */
 export const DTYPE_BYTES = { complex64: 8, float32: 4 } as const
@@ -124,6 +145,13 @@ export interface SimStats {
   repetitions: number
 }
 
+/** What an engine reports it applied: the parameters it used per tissue, read from the YAML it was sent. */
+export interface AppliedParams {
+  set: string
+  hash: string
+  tissues: Record<string, { entry: string; t1: number; t2: number; pd: number }>
+}
+
 /** One point of a Z-spectrum. `mtrAsym` is Z(-ppm) - Z(+ppm), or null where it is not defined. */
 export interface SpectrumPoint { ppm: number; z: number; mtrAsym: number | null }
 
@@ -146,6 +174,10 @@ export interface SpectrumStats {
   pools: string[]
   /** Field strength of the parameter set in tesla. */
   b0: number
+  /** Phantoms with tissue maps: the tissue order of the `tissues` and `maps` parts. */
+  tissues?: string[]
+  /** Phantoms with tissue maps: the tissues whose voxels make up the reported spectrum. */
+  meanOf?: string[]
 }
 
 interface ReplyCommon {
@@ -154,6 +186,8 @@ interface ReplyCommon {
   warnings: string[]
   device: string
   phantomHash: string
+  /** Present when the engine was sent `params`. */
+  params?: AppliedParams
 }
 
 /** `simulate` result of an imaging engine. */
@@ -167,7 +201,7 @@ export interface ImageReply extends ReplyCommon {
 /** `simulate` result of a spectral engine. */
 export interface SpectrumReply extends ReplyCommon {
   kind: 'spectrum'
-  parts: Record<SpectrumPart, PartInfo>
+  parts: { spectrum: PartInfo; tissues?: PartInfo; maps?: PartInfo }
   spectrum: SpectrumStats
 }
 
@@ -175,6 +209,7 @@ export interface SpectrumReply extends ReplyCommon {
 export type SimulateReply = ImageReply | SpectrumReply
 
 const HEX64 = /^[0-9a-f]{64}$/
+const PARAMS_HASH = /^sha256:[0-9a-f]{64}$/
 
 /**
  * Whether a string is a result key (64 lowercase hex digits).
@@ -208,14 +243,51 @@ export function parseSimulateReply(value: unknown): SimulateReply {
     if (!isObject(spectrum) || typeof spectrum.points !== 'number' || !isObject(spectrum.min) || !Array.isArray(spectrum.markers)) throw new Error('simulate returned no valid spectrum summary')
     const shape = (parts.spectrum as PartInfo).shape
     if (shape.length !== 2 || shape[0] !== 3 || shape[1] !== spectrum.points) throw new Error('simulate returned a spectrum part that does not match its summary')
+    if (parts.tissues !== undefined || parts.maps !== undefined) {
+      const names = spectrum.tissues
+      if (!Array.isArray(names) || !isPartInfo(parts.tissues) || !isPartInfo(parts.maps)) throw new Error('simulate returned tissue parts without both parts and their tissue names')
+      const [rows, points] = parts.tissues.shape
+      if (parts.tissues.shape.length !== 2 || rows !== names.length || points !== spectrum.points) throw new Error('simulate returned a tissues part that does not match its summary')
+      if (parts.maps.shape.length !== 4 || parts.maps.shape[0] !== names.length) throw new Error('simulate returned a maps part that does not match its tissues')
+    }
   } else {
     if (!isObject(stats) || typeof stats.signalPeak !== 'number' || !isObject(stats.tissueMeans)) throw new Error('simulate returned no valid stats')
     if (!isObject(grid) || typeof grid.nx !== 'number' || typeof grid.ny !== 'number') throw new Error('simulate returned no valid grid')
   }
+  if (value.params !== undefined) parseAppliedParams(value.params)
   return {
     warnings: [], timing: {}, device: 'unknown', phantomHash: '',
     ...value,
   } as unknown as SimulateReply
+}
+
+function parseAppliedParams(value: unknown): void {
+  if (!isObject(value) || typeof value.set !== 'string' || typeof value.hash !== 'string' || !isObject(value.tissues)) throw new Error('simulate returned invalid params')
+  for (const [tissue, applied] of Object.entries(value.tissues)) {
+    if (!isObject(applied) || typeof applied.entry !== 'string' || typeof applied.t1 !== 'number' || typeof applied.t2 !== 'number' || typeof applied.pd !== 'number') {
+      throw new Error(`simulate returned invalid params for tissue "${tissue}"`)
+    }
+  }
+}
+
+/**
+ * Check `simulate` parameters. Engines receive them over MCP, so they are input there.
+ * @param value - candidate `params` argument.
+ * @returns the parameters.
+ * @throws Error naming the first problem.
+ */
+export function parseSimParams(value: unknown): SimParams {
+  if (!isObject(value)) throw new Error('params must be an object')
+  const { set, hash, tissues } = value
+  if (typeof set !== 'string' || set === '') throw new Error('params.set must be a non-empty string')
+  if (typeof hash !== 'string' || !PARAMS_HASH.test(hash)) throw new Error('params.hash must be sha256:<64 hex digits>')
+  if (!isObject(tissues)) throw new Error('params.tissues must be an object')
+  for (const [tissue, entry] of Object.entries(tissues)) {
+    if (!isObject(entry) || typeof entry.id !== 'string' || typeof entry.yaml !== 'string') {
+      throw new Error(`params.tissues["${tissue}"] must have a string id and yaml`)
+    }
+  }
+  return value as unknown as SimParams
 }
 
 /**

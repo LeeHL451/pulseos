@@ -33,6 +33,10 @@ def fetch(path: str) -> str:
         return response.read().decode()
 
 
+def voxel_params(params_yaml: str) -> dict:
+    return {"set": "upstream", "hash": "sha256:" + hashlib.sha256(params_yaml.encode()).hexdigest(), "tissues": {"*": {"id": "upstream", "yaml": params_yaml}}}
+
+
 async def simulate(out: Path, seq_text: str, params_yaml: str) -> dict:
     key = hashlib.sha256((seq_text + params_yaml).encode()).hexdigest()
     server = StdioServerParameters(command=sys.executable, args=["-m", "bmc_mcp.server", "--out", str(out)])
@@ -40,7 +44,7 @@ async def simulate(out: Path, seq_text: str, params_yaml: str) -> dict:
         async with ClientSession(read, write) as client:
             await client.initialize()
             result = await client.call_tool("simulate", {"seqText": seq_text, "seqHash": "sha256:upstream", "phantom": "voxel",
-                                                         "resultKey": key, "paramsYaml": params_yaml})
+                                                         "resultKey": key, "params": voxel_params(params_yaml)})
             if result.isError:
                 raise SystemExit(result.content[0].text)
             return result.structuredContent

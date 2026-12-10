@@ -1,0 +1,24 @@
+{
+  "id": "heuristic_Zaiss--WM_3T_default_7pool_bmsim",
+  "title": "WM_3T_default_7pool_bmsim (heuristic_Zaiss)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/heuristic_Zaiss/WM_3T_default_7pool_bmsim.yaml",
+    "sha256": "d760aff1ded5d9487e5dbe4c48513109fb0d2076a318b0f61aa2621bdba88eff"
+  },
+  "references": [
+    {
+      "citation": "Source of the CEST pool parameters, called \"the van Zijl simulation\" in the YAML header",
+      "doi": "10.1016/j.neuroimage.2017.04.045"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/heuristic_Zaiss/WM_3T_default_7pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

@@ -1,0 +1,28 @@
+{
+  "id": "Liu2013_7T--WM_3T_Liu2013_4pool_bmsim",
+  "title": "WM_3T_Liu2013_4pool_bmsim (Liu2013_7T)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/Liu2013_7T/WM_3T_Liu2013_4pool_bmsim.yaml",
+    "sha256": "e4249392432121e6ad948afa81a7ff1fdff50e8c1381a5a18d1d1a848db2645a"
+  },
+  "references": [
+    {
+      "citation": "Heo et al.: water, MT and CEST pool parameters (YAML header; the directory is named Heo2019)",
+      "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6422734/"
+    },
+    {
+      "citation": "Liu et al.: amide exchange rate and 7 T pool values (YAML headers cite it as Liu 2013 and as Liu 2012)",
+      "doi": "10.1002/mrm.24560"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/Liu2013_7T/WM_3T_Liu2013_4pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

@@ -11,7 +11,7 @@ import type { Progress } from '@pulseos/sim-protocol'
 import { EngineConnection, EngineToolError, EngineUnavailableError } from '../src/engine.ts'
 import { launchSpec, type EngineConfig } from '../src/launch.ts'
 
-const fake: EngineConfig = { launcher: 'fake', image: '', gpu: null, command: [], device: 'cpu', env: {}, memory: '1g', fakeDelayMs: 2, defaultPhantom: null, paramsFile: null }
+const fake: EngineConfig = { launcher: 'fake', image: '', gpu: null, command: [], device: 'cpu', env: {}, memory: '1g', fakeDelayMs: 2, defaultPhantom: null }
 const SEQ = `[BLOCKS]\n 1 10 1 0 0 1 0 0\n 2 10 0 1 0 0 1 0\n 3 10 0 1 0 0 1 0\n 4 10 0 1 0 0 1 0\n 5 10 0 1 0 0 1 0\n\n[ADC]\n1 8 100 0 0 0\n`
 const key = (c: string) => c.repeat(64)
 
@@ -52,7 +52,7 @@ describe('engine connection over MCP stdio', () => {
     const progress: Progress[] = []
     const opts = { signal: new AbortController().signal, timeoutMs: 20_000, onprogress: (p: Progress) => progress.push(p) }
     const seq = `[DEFINITIONS]\noffsets_ppm -3.5 -1 0 1 3.5\n\n${SEQ}`
-    const reply = await engine.simulate({ seqText: seq, seqHash: 'sha256:a', phantom: 'voxel', resultKey: key('f'), paramsYaml: 'water_pool: {f: 1}\n' }, opts)
+    const reply = await engine.simulate({ seqText: seq, seqHash: 'sha256:a', phantom: 'voxel', resultKey: key('f'), params: { set: 'wm', hash: `sha256:${'0'.repeat(64)}`, tissues: { '*': { id: 'wm', yaml: 'water_pool: {f: 1}\n' } } } }, opts)
     if (reply.kind !== 'spectrum') throw new Error('expected a spectrum result')
     expect(progress.at(-1)).toMatchObject({ done: 5, total: 5, message: 'offset 5/5' })
     expect(reply.spectrum).toMatchObject({ points: 5, min: { ppm: 0 } })

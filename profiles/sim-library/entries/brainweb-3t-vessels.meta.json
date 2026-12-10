@@ -1,0 +1,22 @@
+{
+  "id": "brainweb-3t-vessels",
+  "title": "BrainWeb vessels at 3 T",
+  "source": {
+    "kind": "pulseos"
+  },
+  "references": [
+    {
+      "citation": "MRzero-Core 1.6.0, MRzeroCore/phantom/brainweb/brainweb_data.json: props[\"3\"] (T1, T2 at 3 T) and density (proton density relative to water)"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "vessels"
+    ],
+    "fieldStrengthT": 3,
+    "phantoms": [
+      "brainweb-axial"
+    ]
+  },
+  "notes": "Numbers copied unchanged from MRzero-Core 1.6.0 so MRzero results do not change: T1 4.16 s, T2 1.65 s, PD 1. The source file names no literature for the density values. MRzero gives vessels the CSF values; brainweb_data_sources.txt says blood vessels are \"probably similar to CSF (mostly water)\" and cites no measurement. MRzero's T2' and ADC for this tissue have no pulseq-cest field and are not carried here."
+}

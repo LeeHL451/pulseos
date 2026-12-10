@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from mcp import ClientSession, McpError, types
 
-from conftest import OFFSETS, PARAMS, PARAMS_NO_AMIDE, cest_seq, key, session
+from conftest import OFFSETS, PARAMS, PARAMS_NO_AMIDE, cest_seq, key, session, small_brain, voxel_params
 
 
 def spectrum(out: Path, result_key: str) -> np.ndarray:
@@ -31,10 +31,10 @@ def test_tools_and_z_spectrum(tmp_path: Path, seq_text: str) -> None:
             seen.append((progress, total))
 
         result = await client.call_tool("simulate", {"seqText": seq_text, "seqHash": "sha256:x", "phantom": "voxel",
-                                                     "resultKey": key("a"), "paramsYaml": PARAMS}, progress_callback=on_progress)
+                                                     "resultKey": key("a"), "params": voxel_params(PARAMS)}, progress_callback=on_progress)
         assert not result.isError, result.content
         plain = await client.call_tool("simulate", {"seqText": seq_text, "seqHash": "sha256:x", "phantom": "voxel",
-                                                    "resultKey": key("b"), "paramsYaml": PARAMS_NO_AMIDE})
+                                                    "resultKey": key("b"), "params": voxel_params(PARAMS_NO_AMIDE)})
         return info, phantoms, result.structuredContent, plain.structuredContent
 
     info, phantoms, reply, plain = anyio.run(session, tmp_path, body)
@@ -63,16 +63,18 @@ def test_tools_and_z_spectrum(tmp_path: Path, seq_text: str) -> None:
 
 
 def test_rejects_bad_inputs(tmp_path: Path, seq_text: str) -> None:
-    base = {"seqText": seq_text, "seqHash": "h", "phantom": "voxel", "paramsYaml": PARAMS}
+    base = {"seqText": seq_text, "seqHash": "h", "phantom": "voxel", "params": voxel_params(PARAMS)}
     cases = {
         "hex": {**base, "resultKey": "../x"},
         "unknown phantom": {**base, "resultKey": key("c"), "phantom": "tubes"},
-        "needs a parameter set": {k: v for k, v in base.items() if k != "paramsYaml"} | {"resultKey": key("d")},
-        "no water_pool": {**base, "resultKey": key("e"), "paramsYaml": "b0: 3\n"},
-        "not valid YAML": {**base, "resultKey": key("f"), "paramsYaml": "water_pool: {f: 1"},
+        "needs a parameter set": {k: v for k, v in base.items() if k != "params"} | {"resultKey": key("d")},
+        "no water_pool": {**base, "resultKey": key("e"), "params": voxel_params("b0: 3\n")},
+        "not valid YAML": {**base, "resultKey": key("f"), "params": voxel_params("water_pool: {f: 1")},
         "could not read the .seq": {**base, "resultKey": key("g"), "seqText": "not a seq"},
         "unknown settings": {**base, "resultKey": key("h"), "settings": {"resolution": 64}},
-        "written for 3 T but the parameter set is for 7 T": {**base, "resultKey": key("k"), "paramsYaml": PARAMS.replace("b0: 3", "b0: 7")},
+        "names several tissues": {**base, "resultKey": key("n"), "params": {**voxel_params(PARAMS), "tissues": {"wm": {"id": "a", "yaml": PARAMS}, "gm": {"id": "b", "yaml": PARAMS}}}},
+        "it has no water_pool": {**base, "resultKey": key("o"), "params": voxel_params("b0: 3\n", tissue="wm")},
+        "written for 3 T but the parameter set is for 7 T": {**base, "resultKey": key("k"), "params": voxel_params(PARAMS.replace("b0: 3", "b0: 7"))},
     }
 
     async def body(client: ClientSession):
@@ -88,7 +90,7 @@ def test_rejects_a_sequence_without_offsets(tmp_path: Path, seq_text: str) -> No
     imaging = "\n".join(line for line in seq_text.splitlines() if not line.startswith(("offsets_ppm", "M0_offset")))
 
     async def body(client: ClientSession):
-        return await client.call_tool("simulate", {"seqText": imaging, "seqHash": "h", "phantom": "voxel", "resultKey": key("i"), "paramsYaml": PARAMS})
+        return await client.call_tool("simulate", {"seqText": imaging, "seqHash": "h", "phantom": "voxel", "resultKey": key("i"), "params": voxel_params(PARAMS)})
 
     result = anyio.run(session, tmp_path, body)
     assert result.isError and "no offsets_ppm definition" in result.content[0].text
@@ -110,7 +112,7 @@ def test_cancel_stops_between_offsets(tmp_path: Path, seq_text: str) -> None:
         async def call():
             with pytest.raises(McpError, match="cancelled"):
                 await client.call_tool("simulate", {"seqText": seq_text, "seqHash": "h", "phantom": "voxel", "resultKey": key("j"),
-                                                    "paramsYaml": PARAMS}, progress_callback=on_progress)
+                                                    "params": voxel_params(PARAMS)}, progress_callback=on_progress)
 
         async with anyio.create_task_group() as group:
             group.start_soon(call)
@@ -129,9 +131,9 @@ def test_mt_point_needs_an_offset_far_from_water(tmp_path: Path) -> None:
     wide = cest_seq(tmp_path / "wide.seq", offsets=[-300.0, -20.0, -3.5, 0.0, 3.5, 20.0])
 
     async def body(client: ClientSession):
-        with_mt = await client.call_tool("simulate", {"seqText": wide, "seqHash": "h", "phantom": "voxel", "resultKey": key("m"), "paramsYaml": PARAMS})
+        with_mt = await client.call_tool("simulate", {"seqText": wide, "seqHash": "h", "phantom": "voxel", "resultKey": key("m"), "params": voxel_params(PARAMS)})
         without = await client.call_tool("simulate", {"seqText": wide, "seqHash": "h", "phantom": "voxel", "resultKey": key("n"),
-                                                      "paramsYaml": PARAMS.replace("mt_pool: {f: 0.05, t1: 1.3, t2: 1.0e-5, k: 23, dw: 0, lineshape: Lorentzian}\n", "")})
+                                                      "params": voxel_params(PARAMS.replace("mt_pool: {f: 0.05, t1: 1.3, t2: 1.0e-5, k: 23, dw: 0, lineshape: Lorentzian}\n", ""))})
         return with_mt.structuredContent, without.structuredContent
 
     with_mt, without = anyio.run(session, tmp_path / "out", body)
@@ -141,3 +143,40 @@ def test_mt_point_needs_an_offset_far_from_water(tmp_path: Path) -> None:
     assert "MT" not in {m["name"] for m in without["spectrum"]["markers"]}
     plain_z = np.fromfile(tmp_path / "out" / key("n") / "spectrum.f32", "<f4").reshape(3, 5)[1][0]
     assert markers["MT"]["z"] < plain_z - 0.01
+
+
+def test_brain_phantom_stores_a_spectrum_per_tissue_and_the_tissue_maps(tmp_path: Path, seq_text: str) -> None:
+    out = tmp_path / "out"
+    phantoms = small_brain(tmp_path / "phantoms")
+    water = (PARAMS_NO_AMIDE.replace("f: 1.0, t1: 1.3, t2: 0.075", "f: 0.5, t1: 4.0, t2: 2.0")
+             .replace("mt_pool: {f: 0.05, t1: 1.3, t2: 1.0e-5, k: 23, dw: 0, lineshape: Lorentzian}\n", ""))
+    entries = {"wm": PARAMS, "gm": PARAMS_NO_AMIDE, "csf": water, "vessels": water, "fat": water}
+    params = {"set": "brain", "hash": "sha256:" + "0" * 64, "tissues": {t: {"id": t, "yaml": y} for t, y in entries.items()}}
+
+    async def body(client: ClientSession):
+        listed = (await client.call_tool("list_phantoms", {})).structuredContent["phantoms"]
+        brain = await client.call_tool("simulate", {"seqText": seq_text, "seqHash": "h", "phantom": "brainweb-3d", "resultKey": key("brain"), "params": params})
+        missing = await client.call_tool("simulate", {"seqText": seq_text, "seqHash": "h", "phantom": "brainweb-3d", "resultKey": key("brain2"),
+                                                      "params": {**params, "tissues": {"wm": params["tissues"]["wm"]}}})
+        return listed, brain, missing
+
+    listed, brain, missing = anyio.run(session, out, body, phantoms)
+    assert [p["id"] for p in listed] == ["voxel", "brainweb-3d"]
+    assert listed[1]["dims"] == [6, 6, 2] and listed[1]["tissues"] == ["csf", "fat", "gm", "vessels", "wm"]
+    assert not brain.isError, brain.content
+    reply = brain.structuredContent
+    assert reply["spectrum"]["tissues"] == ["csf", "fat", "gm", "vessels", "wm"] and reply["spectrum"]["meanOf"] == ["gm", "wm"]
+    assert reply["parts"]["tissues"]["shape"] == [5, len(OFFSETS) - 1]
+    assert reply["parts"]["maps"]["shape"] == [5, 2, 6, 6]
+    folder = out / key("brain")
+    tissue_z = np.fromfile(folder / "tissues.f32", "<f4").reshape(5, -1)
+    maps = np.fromfile(folder / "maps.f32", "<f4").reshape(5, 2, 6, 6)
+    mean = spectrum(out, key("brain"))
+    offsets = mean[0]
+    apt = int(np.argmin(np.abs(offsets - 3.5)))
+    # wm has the amide pool, gm does not: wm is lower at +3.5 ppm. csf is stored with its PD (f = 0.5).
+    assert tissue_z[4, apt] < tissue_z[2, apt] - 0.005
+    assert maps[0].max() == 0.5 and maps[4, 0, 2, 2] == 1 and maps[4, 0, 0, 0] == 0
+    weights = maps[[2, 4]].reshape(2, -1).sum(axis=1)
+    np.testing.assert_allclose(mean[1], (weights[:, None] * tissue_z[[2, 4]]).sum(axis=0) / weights.sum(), rtol=1e-5)
+    assert missing.isError and "no entry for tissue(s) csf, fat, gm, vessels" in missing.content[0].text

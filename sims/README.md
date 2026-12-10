@@ -4,8 +4,8 @@ Each directory is a standalone **MCP server** that implements the `pulseos.sim/1
 
 | Engine | Directory | License | Status |
 |---|---|---|---|
-| MRzero (PDG, PyTorch) | `mrzero-mcp/` | **AGPL-3.0-only** (its own `LICENSE`) | Docker image; local uv environment |
-| BMCTool (Bloch–McConnell: CEST, MT) | `bmc-mcp/` | MIT | Docker image; local uv environment; CPU only |
+| MRzero (PDG, PyTorch) | `mrzero-mcp/` | **AGPL-3.0-only** (its own `LICENSE`) | Docker image; local uv environment; takes `params` (pulseq-cest YAML, water pool only) |
+| BMCTool (Bloch–McConnell: CEST, MT) | `bmc-mcp/` | MIT | Docker image; local uv environment; CPU only; takes `params` (pulseq-cest YAML, all pools) |
 | KomaMRI.jl | `koma-mcp/` | MIT | planned (POS-15) |
 
 The MRzero server is AGPL because it imports MRzero-Core. Keeping it in its own directory, process and image is what lets the rest of PulseOS stay unaffected. If a hosted or distributed PulseOS ships this image, publish this directory's source with it.
@@ -31,5 +31,5 @@ To use another GPU, the CPU, or no Docker, override `engines.mrzero` in a patch 
     engines:
       mrzero: { gpu: 2 }                        # or gpu: null for CPU in Docker
       # mrzero: { launcher: local, device: cpu } # sims/mrzero-mcp/.venv, no Docker
-      bmc: { paramsFile: /abs/path/WM_3T_default_7pool_bmsim.yaml }   # parameter set used when a request carries none
+      bmc: {}                                     # CEST/MT Z-spectra; its default set needs `pnpm run sim-library:sync`
 ```

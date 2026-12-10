@@ -13,11 +13,11 @@ import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { defineTool, ToolContextUnavailableError, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@pulseos/seq-service'
-import { findSimReferences } from '@pulseos/sim-protocol'
+import { findSimReferences, type AppliedParams } from '@pulseos/sim-protocol'
 import { SimRequestError, type PulseSimService } from '@pulseos/sim-service'
-import { findRun, previousRun, summarize } from './format.ts'
+import { describeOrigin, findRun, previousRun, summarize } from './format.ts'
 
-export { findRun, previousRun, runReference, summarize } from './format.ts'
+export { describeOrigin, findRun, previousRun, runReference, summarize } from './format.ts'
 
 /** Source of the injected simulation reference context. */
 export interface PulseosSimReferenceSource {
@@ -61,11 +61,16 @@ function sessionOf(exec: ToolRunContext, tool: string): Session {
   return exec.agent.session
 }
 
-function summaryOf(ctx: Context, sim: PulseSimService, session: Session, run: Parameters<typeof summarize>[0]): string {
+async function summaryOf(ctx: Context, sim: PulseSimService, session: Session, run: Parameters<typeof summarize>[0]): Promise<string> {
   const runs = sim.state(session).runs
   const params = ctx.pulseSeq.revision(session, run.rev)?.params
   const previous = previousRun(runs, run)
-  return summarize(run, { defaultEngine: sim.defaults.engine, ...(params === undefined ? {} : { params }), ...(previous === undefined ? {} : { previous }) })
+  const applied = await sim.result(run.resultKey).then(({ meta }) => meta.params as AppliedParams | undefined, () => undefined)
+  const origin = run.params === undefined ? undefined : await sim.library().then(library => describeOrigin(library, Object.values(run.params!.entries)), () => undefined)
+  return summarize(run, {
+    defaultEngine: sim.defaults.engine, ...(params === undefined ? {} : { params }), ...(applied === undefined ? {} : { applied }),
+    ...(origin === undefined ? {} : { origin }), ...(previous === undefined ? {} : { previous }),
+  })
 }
 
 /**
@@ -78,31 +83,35 @@ export function apply(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'sim_run',
-    description: 'Simulate the pulse sequence on a digital phantom (MR physics simulation of the built .seq file) and get the image contrast: mean signal per tissue, contrast ratios and the change from the previous simulation. '
-      + 'Phantoms: brainweb-axial (brain slice: gm, wm, csf, fat) and tubes (six vials with distinct T1/T2). The result also opens in the user\'s Simulation panel. '
-      + 'For a CEST/MT preparation (a pulseq-cest sequence with offsets_ppm), use engine bmc: a Bloch-McConnell simulation of one voxel (phantom voxel) that returns the Z-spectrum: its minimum, the APT (+3.5 ppm) and NOE (-3.5 ppm) points, an MT point when the offsets reach 10 ppm or farther from water, and MTRasym. '
+    description: 'Simulate the pulse sequence on a digital phantom (MR physics simulation of the revision\'s built .seq file, whatever the sequence) and get the image contrast: mean signal per tissue, contrast ratios and the change from the previous simulation. '
+      + 'Phantoms: brainweb-3d (the default: a whole BrainWeb head at 2 mm; a 2D sequence is simulated on one axial slice, chosen with slice), brainweb-axial (one 1 mm brain slice) and tubes (six vials with distinct T1/T2); the brains have tissues gm, wm, csf, vessels and fat. Tissue parameters come from a parameter set (params); the result names the set and the T1, T2 and PD it used. '
+      + 'The result also opens in the user\'s Simulation panel. '
+      + 'For a CEST/MT preparation (a pulseq-cest sequence with offsets_ppm), use engine bmc: a Bloch-McConnell simulation that returns the Z-spectrum. On brainweb-3d (its default, parameter set brainweb-cest-3t) it simulates every tissue, reports the mean over gray and white matter, and the user can hover any voxel in the panel to see that voxel\'s Z-spectrum; phantom voxel simulates one tissue. The summary gives the minimum, the APT (+3.5 ppm) and NOE (-3.5 ppm) points, an MT point when the offsets reach 10 ppm or farther from water, and MTRasym. '
       + `Build the sequence first (seq_build). ${CITE}`,
     parameters: {
       rev: REV,
-      phantom: { type: 'string', description: 'Phantom ID; default brainweb-axial.' },
+      phantom: { type: 'string', description: 'Phantom ID; default brainweb-3d.' },
+      params: { type: 'string', description: 'Parameter-set ID. The default depends on the phantom and engine: brainweb-3t for brainweb-3d and brainweb-axial, brainweb-cest-3t for brainweb-3d on engine bmc, tubes-3t for tubes, WM_3T_default_7pool_bmsim for voxel (engine bmc). Upstream pulseq-cest entries (library IDs such as Wang_3T--GM_3T_001_bmsim) are usable as a set after the user runs `pnpm run sim-library:sync`; a set that does not cover the phantom\'s tissues fails with the tissues it lacks.' },
       engine: { type: 'string', description: 'Engine ID; default mrzero. bmc simulates CEST/MT Z-spectra.' },
-      params_yaml: { type: 'string', description: 'Engine bmc only: the tissue as pulseq-cest parameter-set YAML text (water_pool, mt_pool, cest_pool, b0, gamma). Omit to use the configured parameter set.' },
+      params_yaml: { type: 'string', description: 'Instead of params: one tissue as pulseq-cest parameter-set YAML text (water_pool, mt_pool, cest_pool, b0, gamma), used for every tissue of the phantom.' },
       params_name: { type: 'string', description: 'A short name for params_yaml, recorded with the run; default "inline".' },
       noise: { type: 'number', description: 'Complex Gaussian noise as a fraction of the peak signal (0-1); default 0.' },
       resolution: { type: 'integer', description: 'Simulation grid per side (8-256); default the sequence matrix.' },
+      slice: { type: 'number', description: 'Engine mrzero, phantom brainweb-3d: the axial slice a 2D sequence is simulated on, in mm from the head centre (-90 to 90); default 19.5 (through the lateral ventricles).' },
       cause: { type: 'string', required: true, description: 'One short line saying why, e.g. "check GM/WM contrast at flip 30".' },
     },
     output: text,
     async execute(args, exec) {
       const session = sessionOf(exec, 'sim_run')
-      const settings = { ...(args.noise === undefined ? {} : { noise: args.noise }), ...(args.resolution === undefined ? {} : { resolution: args.resolution }) }
+      const settings = { ...(args.noise === undefined ? {} : { noise: args.noise }), ...(args.resolution === undefined ? {} : { resolution: args.resolution }), ...(args.slice === undefined ? {} : { slice: args.slice }) }
       let job
       try {
-        job = sim.run(session, {
+        job = await sim.run(session, {
           ...(args.rev === undefined ? {} : { rev: args.rev }),
           ...(args.phantom === undefined ? {} : { phantom: args.phantom }),
           ...(args.engine === undefined ? {} : { engine: args.engine }),
-          ...(args.params_yaml === undefined ? {} : { paramSet: { name: args.params_name ?? 'inline', yaml: args.params_yaml } }),
+          ...(args.params === undefined ? {} : { params: args.params }),
+          ...(args.params_yaml === undefined ? {} : { inlineParams: { name: args.params_name ?? 'inline', yaml: args.params_yaml } }),
           settings, author: 'model', cause: args.cause,
         }, exec.signal)
       } catch (error) {
@@ -114,28 +123,29 @@ export function apply(ctx: Context): void {
         const { error } = outcome.failure
         throw new SimulationFailedError(`Simulation failed (${error.kind}): ${error.message}`)
       }
-      return summaryOf(ctx, sim, session, outcome.run)
+      return await summaryOf(ctx, sim, session, outcome.run)
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'sim_summary',
-    description: `Summarize a recorded simulation (no new run): per-tissue signal and contrast ratios of an imaging run, or the Z-spectrum minimum and APT/NOE/MT points of a bmc run, and the change from the previous run on the same phantom. Without arguments, the latest run. ${CITE}`,
+    description: `Summarize a recorded simulation (no new run): the parameter set it used, per-tissue signal and contrast ratios of an imaging run, or the Z-spectrum minimum and APT/NOE/MT points of a bmc run, and the change from the previous run on the same phantom. Without arguments, the latest run. ${CITE}`,
     parameters: {
       rev: REV,
       phantom: { type: 'string', description: 'Phantom ID; default any.' },
+      params: { type: 'string', description: 'Parameter-set ID; default any.' },
     },
     output: text,
     async execute(args, exec) {
       const session = sessionOf(exec, 'sim_summary')
       const runs = sim.state(session).runs
-      const run = runs.findLast(r => (args.rev === undefined || r.rev === args.rev) && (args.phantom === undefined || r.phantom === args.phantom))
+      const run = runs.findLast(r => (args.rev === undefined || r.rev === args.rev) && (args.phantom === undefined || r.phantom === args.phantom) && (args.params === undefined || r.params?.set === args.params))
       if (run === undefined) {
-        throw new SimulationStateError(runs.length === 0 ? 'No simulation has run in this session yet. Call sim_run.' : 'No recorded simulation matches; call sim_run for that revision and phantom.')
+        throw new SimulationStateError(runs.length === 0 ? 'No simulation has run in this session yet. Call sim_run.' : 'No recorded simulation matches; call sim_run for that revision, phantom and parameter set.')
       }
       const failure = sim.state(session).lastFailure
       const note = failure !== null && failure.afterRuns === runs.length ? `\nThe latest simulation attempt (r${failure.rev}, ${failure.phantom}) failed: ${failure.error.message}` : ''
-      return summaryOf(ctx, sim, session, run) + note
+      return await summaryOf(ctx, sim, session, run) + note
     },
   }))
 
@@ -151,10 +161,10 @@ export function apply(ctx: Context): void {
       const tokens = findSimReferences(content).filter(t => !seen.has(t.raw) && seen.add(t.raw)).slice(0, 8)
       if (tokens.length === 0) continue
       const runs = sim.state(agent.session).runs
-      const parts = tokens.map((token) => {
+      const parts = await Promise.all(tokens.map(async (token) => {
         const run = findRun(runs, token)
-        return { raw: token.raw, run, text: run === undefined ? `${token.raw} — unresolved: no recorded simulation of r${token.rev} on ${token.phantom}${token.engine ? ` with ${token.engine}` : ''}.` : `${token.raw} —\n${summaryOf(ctx, sim, agent.session, run)}` }
-      })
+        return { raw: token.raw, run, text: run === undefined ? `${token.raw} — unresolved: no recorded simulation of r${token.rev} on ${token.phantom}${token.engine ? ` with ${token.engine}` : ''}.` : `${token.raw} —\n${await summaryOf(ctx, sim, agent.session, run)}` }
+      }))
       messages.push(createUserMessage({
         source: {
           kind: 'pulseos-sim-reference', form: 'notice', version: 1, references: parts.map(p => ({ raw: p.raw, resolved: p.run !== undefined })),

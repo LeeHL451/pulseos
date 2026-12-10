@@ -1,0 +1,16 @@
+{
+  "id": "tubes-3t",
+  "title": "Relaxation tubes at 3 T",
+  "description": "T1, T2 and proton density of the six vials of the numeric \"tubes\" phantom, as sims/mrzero-mcp/src/mrzero_mcp/phantoms.py defines them.",
+  "phantoms": [
+    "tubes"
+  ],
+  "tissues": {
+    "fat-like": "tubes-3t-fat-like",
+    "wm-like": "tubes-3t-wm-like",
+    "gm-like": "tubes-3t-gm-like",
+    "long-T2": "tubes-3t-long-T2",
+    "short-T2": "tubes-3t-short-T2",
+    "csf-like": "tubes-3t-csf-like"
+  }
+}

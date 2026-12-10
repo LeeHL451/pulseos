@@ -9,8 +9,17 @@ export const SIM_FAILED_RECORD = 'plugin:pulseos/sim-failed'
 /** Who asked for a simulation. */
 export type SimAuthor = 'model' | 'user'
 
-/** The parameter set a run used: its name and the hash of its YAML text. */
-export interface ParamSetRef { name: string; hash: string }
+/** The parameter set a run used. */
+export interface RunParams {
+  /** Parameter-set ID, or the name given to inline YAML. */
+  set: string
+  /** `SimParams.hash`: what was simulated, whatever the IDs. */
+  hash: string
+  /** Tissue (or `*`) to library entry ID; for inline YAML, to the inline name. */
+  entries: Record<string, string>
+  /** True when the YAML came with the request instead of from the library. */
+  inline?: boolean
+}
 
 interface RunCommon {
   /** Run ID, unique in the session. */
@@ -21,7 +30,9 @@ interface RunCommon {
   engineVersion: string
   phantom: string
   settings: SimSettings
-  /** `sha256:<hex>` over seq, engine, phantom, settings and the parameter set. */
+  /** Absent only in session logs written before parameter sets existed. */
+  params?: RunParams
+  /** `sha256:<hex>` over seq, engine, phantom, parameters and settings. */
   resultKey: string
   seqHash: string
   device: string
@@ -31,7 +42,6 @@ interface RunCommon {
   warnings: string[]
   author: SimAuthor
   cause: string
-  paramSet?: ParamSetRef
 }
 
 /** A finished imaging simulation. Records written before spectral engines existed have no `kind`. */
@@ -53,6 +63,8 @@ export interface SimFailedRecord {
   engine: string
   phantom: string
   settings: SimSettings
+  /** Parameter-set ID that was asked for; absent in older logs. */
+  params?: string
   author: SimAuthor
   cause: string
   error: { kind: SimFailureKind; message: string }
@@ -105,6 +117,8 @@ export interface SimJob {
   rev: number
   engine: string
   phantom: string
+  /** Parameter-set ID. */
+  params: string
   author: SimAuthor
   state: 'queued' | 'running'
   progress: Progress | null

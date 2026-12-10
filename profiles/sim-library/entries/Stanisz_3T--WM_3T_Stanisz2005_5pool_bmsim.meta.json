@@ -1,0 +1,32 @@
+{
+  "id": "Stanisz_3T--WM_3T_Stanisz2005_5pool_bmsim",
+  "title": "WM_3T_Stanisz2005_5pool_bmsim (Stanisz_3T)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/Stanisz_3T/WM_3T_Stanisz2005_5pool_bmsim.yaml",
+    "sha256": "00d59a4f23cd9838788bd5d1fc749c98379374f2150c12a0dc473e6fb93d0a28"
+  },
+  "references": [
+    {
+      "citation": "Source of the CEST pool parameters, called \"the van Zijl simulation\" in the YAML header",
+      "doi": "10.1016/j.neuroimage.2017.04.045"
+    },
+    {
+      "citation": "Stanisz et al., MRM 2005: water and MT parameters (YAML header)",
+      "doi": "10.1002/mrm.20605"
+    },
+    {
+      "citation": "Paper cited in the YAML header for the assumed water R1 of 1 Hz",
+      "doi": "10.1002/mrm.1910290607"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "wm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/Stanisz_3T/WM_3T_Stanisz2005_5pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

@@ -28,14 +28,16 @@ packages/<group>/    PulseOS DSH plugins (pnpm workspace)
   seq/viewer           Web client: right-sidebar waveform viewer, inspector, reference chips
   app/brand            Web client: PulseOS mark, wordmark and hero banner in DSH's brand slots
   sim/protocol         pulseos.sim/1 MCP tool contract, simulation records, [[sim:...]] tokens
+  sim/library          parameter-set loader and resolver (pulseq-cest YAML library)
   sim/service          ctx.pulseSim: the MCP client of simulation engines; queue, result cache, session runs
   sim/tools            sim_run / sim_summary model tools, [[sim:...]] reference context
   sim/viewer           Web client: right-sidebar Simulation page (image, k-space, ADC signal; Z-spectrum, MTRasym)
 sims/                MCP simulation engines, separate programs (mrzero-mcp: MRzero, AGPL, Docker; bmc-mcp: BMCTool, MIT)
 apps/pulseos/        cordis.patch.yml: the PulseOS overlay on a DSH profile
 profiles/scanner/    scanner profile JSON files, shared by TypeScript and Python
+profiles/sim-library/  simulation parameter library: pulseq-cest YAML entries, sidecars, parameter sets
 python/              pulseos_seq: recipes, SeqBuilder, element IDs, model JSON, build runner
-scripts/             bootstrap, DSH launcher, boot smoke
+scripts/             bootstrap, DSH launcher, boot smoke, sim-library sync
 ```
 
 ## Requirements
@@ -99,6 +101,10 @@ pnpm run test:sim:bmc  # pytest, sims/bmc-mcp (needs `uv sync --project sims/bmc
 ## Scanner profiles
 
 Scanner limits live in `profiles/scanner/<id>.json`. The default is `generic` (3 T, 40 mT/m, 150 T/m/s). See [profiles/scanner/README.md](profiles/scanner/README.md) for fields and how to select another scanner.
+
+## Simulation parameter library
+
+A simulation names a parameter set, a map from tissue to a pulseq-cest YAML entry in `profiles/sim-library/`. Engines read the same YAML, so one library serves MRzero and Bloch-McConnell engines. Entries from the upstream [pulseq-cest-library](https://github.com/kherz/pulseq-cest-library) are pinned by sidecar but not committed, because upstream has no license. Download them with `pnpm run sim-library:sync` (into `.pulseos-data/sim-library/`). The Simulation panel simulates the revision the Sequence tab shows, with the set picked in its params picker (default per phantom: `brainweb-3t`, `tubes-3t`); every run records the set it used. See [profiles/sim-library/README.md](profiles/sim-library/README.md).
 
 ## License
 

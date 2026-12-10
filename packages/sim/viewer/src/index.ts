@@ -63,7 +63,7 @@ export function apply(ctx: Context): void {
     if (session instanceof Response) return session
     const state = sim.state(session)
     const body: SimPanelState = {
-      runs: state.runs, lastFailure: state.lastFailure, jobs: sim.jobsOf(session), engines: sim.engines(), defaults: sim.defaults,
+      runs: state.runs, lastFailure: state.lastFailure, jobs: sim.jobsOf(session), engines: sim.engines(), defaults: sim.defaults, paramSets: await sim.paramSets(),
       revisions: ctx.pulseSeq.state(session).revisions.map(r => ({ rev: r.rev, seq: r.seq, cause: r.cause })),
     }
     return json(body)
@@ -85,10 +85,11 @@ export function apply(ctx: Context): void {
     const session = sessionOf(url)
     if (session instanceof Response) return session
     const rev = url.searchParams.get('rev')
-    const job = sim.run(session, {
+    const job = await sim.run(session, {
       ...(rev === null || rev === '' || rev === 'latest' ? {} : { rev: Number(rev) }),
       ...(url.searchParams.get('engine') ? { engine: url.searchParams.get('engine')! } : {}),
       ...(url.searchParams.get('phantom') ? { phantom: url.searchParams.get('phantom')! } : {}),
+      ...(url.searchParams.get('params') ? { params: url.searchParams.get('params')! } : {}),
       author: 'user', cause: 'simulated from the panel',
     })
     void job.done.catch(() => undefined)

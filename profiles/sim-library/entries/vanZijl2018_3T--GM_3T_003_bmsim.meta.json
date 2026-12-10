@@ -1,0 +1,28 @@
+{
+  "id": "vanZijl2018_3T--GM_3T_003_bmsim",
+  "title": "GM_3T_003_bmsim (vanZijl2018_3T)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/vanZijl2018_3T/GM_3T_003_bmsim.yaml",
+    "sha256": "34296fe85c42e33d08863759d3ca2207d83722d34d9dc118b6a1eb93d96928d3"
+  },
+  "references": [
+    {
+      "citation": "Source of the CEST pool parameters, called \"the van Zijl simulation\" in the YAML header",
+      "doi": "10.1016/j.neuroimage.2017.04.045"
+    },
+    {
+      "citation": "Heo et al.: water, MT and CEST pool parameters (YAML header; the directory is named Heo2019)",
+      "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6422734/"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "gm"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/vanZijl2018_3T/GM_3T_003_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

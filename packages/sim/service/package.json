@@ -15,6 +15,7 @@
     "@modelcontextprotocol/server": "2.2.0",
     "@pulseos/seq-protocol": "workspace:*",
     "@pulseos/seq-service": "workspace:*",
+    "@pulseos/sim-library": "workspace:*",
     "@pulseos/sim-protocol": "workspace:*"
   },
   "license": "MIT"

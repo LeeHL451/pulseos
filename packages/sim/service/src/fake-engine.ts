@@ -1,10 +1,11 @@
 /**
  * Fake simulation engine: a real MCP server over stdio implementing `pulseos.sim/1` without a
  * simulator, for tests and CI. It reads the ADC layout from the `.seq` text, draws six analytic
- * vials whose brightness depends on the sequence hash (so revisions differ), and computes k-space
- * by DFT. It reports progress once per ADC line and honours cancellation between lines.
+ * vials whose brightness depends on the sequence hash and the parameter-set hash (so revisions and
+ * sets differ), and computes k-space by DFT. It reports the T1, T2 and PD it read from each tissue's
+ * `water_pool`. It reports progress once per ADC line and honours cancellation between lines.
  *
- * Phantom `voxel` is a stand-in for a spectral engine: it needs a parameter set (`paramsYaml`)
+ * Phantom `voxel` is a stand-in for a spectral engine: it needs a parameter set (`params`)
  * and returns an analytic Z-spectrum (a water dip and an amide dip whose depth depends on the
  * parameter set) over the sequence's `offsets_ppm`, or over -4 to 4 ppm when it defines none.
  *
@@ -25,14 +26,23 @@ const OUT = values.out
 const DELAY_MS = Number(values['delay-ms'])
 
 const VIALS = [
-  { name: 'a', x: -0.25, y: -0.22, t1: 0.4 }, { name: 'b', x: 0, y: -0.22, t1: 0.8 }, { name: 'c', x: 0.25, y: -0.22, t1: 1.6 },
-  { name: 'd', x: -0.25, y: 0.22, t1: 1.2 }, { name: 'e', x: 0, y: 0.22, t1: 1 }, { name: 'f', x: 0.25, y: 0.22, t1: 4 },
+  { x: -0.25, y: -0.22, t1: 0.4 }, { x: 0, y: -0.22, t1: 0.8 }, { x: 0.25, y: -0.22, t1: 1.6 },
+  { x: -0.25, y: 0.22, t1: 1.2 }, { x: 0, y: 0.22, t1: 1 }, { x: 0.25, y: 0.22, t1: 4 },
 ]
+/** Grid of the fake 3D brain: wm inside r < 0.25, gm to 0.4, csf to 0.5 (fractions of the FOV), the same in every slice. */
+const BRAIN = { n: 12, nz: 4 }
+
+function brainTissue(x: number, y: number): number {
+  const r = Math.hypot((x + 0.5) / BRAIN.n - 0.5, (y + 0.5) / BRAIN.n - 0.5)
+  return r < 0.25 ? 2 : r < 0.4 ? 1 : r < 0.5 ? 0 : -1
+}
+
 const PHANTOMS = [
-  { id: 'tubes', title: 'Fake vials', description: 'Six analytic vials (fake engine).', dims: [64, 64, 1], fov: [0.2, 0.2, 0.003], tissues: VIALS.map(v => v.name), hash: 'sha256:fake-tubes-1' },
-  { id: 'brainweb-axial', title: 'Fake brain', description: 'Stand-in for the BrainWeb slice (fake engine).', dims: [64, 64, 1], fov: [0.2, 0.2, 0.003], tissues: VIALS.map(v => v.name), hash: 'sha256:fake-brain-1' },
+  { id: 'tubes', title: 'Fake vials', description: 'Six analytic vials (fake engine).', dims: [64, 64, 1], fov: [0.2, 0.2, 0.003], tissues: ['fat-like', 'wm-like', 'gm-like', 'long-T2', 'short-T2', 'csf-like'], hash: 'sha256:fake-tubes-1' },
+  { id: 'brainweb-axial', title: 'Fake brain', description: 'Stand-in for the BrainWeb slice (fake engine).', dims: [64, 64, 1], fov: [0.2, 0.2, 0.003], tissues: ['gm', 'wm', 'csf', 'vessels', 'fat'], hash: 'sha256:fake-brain-1' },
   { id: 'broken', title: 'Broken', description: 'Always fails (test hook).', dims: [1, 1, 1], fov: [0.2, 0.2, 0.003], tissues: [], hash: 'sha256:fake-broken-1' },
   { id: 'voxel', title: 'Fake voxel', description: 'One voxel with an analytic Z-spectrum (fake engine).', dims: [1, 1, 1], fov: [0, 0, 0], tissues: [], hash: 'sha256:fake-voxel-1' },
+  { id: 'brain-cest', title: 'Fake 3D brain', description: 'Nested shells of wm, gm and csf with one analytic Z-spectrum per tissue (fake engine).', dims: [BRAIN.n, BRAIN.n, BRAIN.nz], fov: [0.2, 0.2, 0.08], tissues: ['csf', 'gm', 'wm'], hash: 'sha256:fake-brain-cest-1' },
 ]
 
 const lorentzian = (ppm: number, centre: number, width: number) => 1 / (1 + ((ppm - centre) / (width / 2)) ** 2)
@@ -53,6 +63,13 @@ function adcLayout(seqText: string): { count: number; samples: number } | undefi
   if (adcs.length === 0) return undefined
   const count = section('BLOCKS').filter(cols => (cols[6] ?? 0) !== 0).length
   return { count, samples: adcs[0]![1]! }
+}
+
+/** T1, T2 and PD of an entry, from the numbers in its `water_pool` block. */
+function waterPool(yaml: string): { t1: number; t2: number; pd: number } {
+  const block = /water_pool:\s*\{([^}]*)\}/.exec(yaml)?.[1] ?? ''
+  const field = (name: string) => Number(new RegExp(`\\b${name}:\\s*([-+0-9.eE]+)`).exec(block)?.[1] ?? Number.NaN)
+  return { t1: field('t1'), t2: field('t2'), pd: field('f') }
 }
 
 function hashUnit(text: string): number {
@@ -82,19 +99,32 @@ function createServer(): McpServer {
     description: 'Fake simulation.',
     inputSchema: z.object({
       seqText: z.string(), seqHash: z.string(), phantom: z.string(), resultKey: z.string(),
-      settings: z.record(z.string(), z.unknown()).optional(), paramsYaml: z.string().optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+      params: z.object({ set: z.string(), hash: z.string(), tissues: z.record(z.string(), z.object({ id: z.string(), yaml: z.string() })) }).optional(),
     }),
   }, async (args, ctx): Promise<CallToolResult> => {
     if (!/^[0-9a-f]{64}$/.test(args.resultKey)) return text('resultKey must be 64 lowercase hex digits', true)
-    if (args.phantom === 'broken') return text('the fake engine failed on purpose', true)
+    if (args.phantom === 'broken') return text('engine error: the fake engine failed on purpose', true)
     if (!PHANTOMS.some(p => p.id === args.phantom)) return text(`unknown phantom "${args.phantom}"`, true)
     const layout = adcLayout(args.seqText)
     if (layout === undefined) return text('the sequence has no [ADC] section', true)
-    if (args.phantom === 'voxel') {
-      if (args.paramsYaml === undefined) return text('the fake engine needs a parameter set for the voxel phantom', true)
+    if (args.phantom === 'voxel' || args.phantom === 'brain-cest') {
+      if (args.params === undefined) return text(`the fake engine needs a parameter set for the ${args.phantom} phantom`, true)
       const offsets = spectrumOffsets(args.seqText)
-      const amide = 0.02 + 0.08 * hashUnit(args.paramsYaml)
-      const zOf = (ppm: number) => 1 - 0.95 * lorentzian(ppm, 0, 2.4) - amide * lorentzian(ppm, 3.5, 1)
+      const brain = args.phantom === 'brain-cest'
+      const names = ['csf', 'gm', 'wm']
+      // Per tissue: the amide depth follows its entry's YAML; csf has none. The voxel uses the set's hash.
+      const amideOf = (tissue: string) => {
+        const entry = args.params!.tissues[tissue] ?? args.params!.tissues['*']
+        return tissue === 'csf' ? 0 : 0.02 + 0.08 * hashUnit(entry === undefined ? args.params!.hash : entry.yaml + tissue)
+      }
+      const tissueZ = (amide: number) => (ppm: number) => 1 - 0.95 * lorentzian(ppm, 0, 2.4) - amide * lorentzian(ppm, 3.5, 1)
+      // The reported spectrum of the brain is the gm/wm mean by voxel count; the voxel is its one tissue.
+      const counts = [0, 0, 0]
+      for (let y = 0; y < BRAIN.n; y++) for (let x = 0; x < BRAIN.n; x++) { const t = brainTissue(x, y); if (t >= 0) counts[t]! += BRAIN.nz }
+      const zOf = brain
+        ? (ppm: number) => (counts[1]! * tissueZ(amideOf('gm'))(ppm) + counts[2]! * tissueZ(amideOf('wm'))(ppm)) / (counts[1]! + counts[2]!)
+        : tissueZ(0.02 + 0.08 * hashUnit(args.params.hash))
       const n = offsets.length
       const spectrum = new Float32Array(3 * n)
       for (const [i, ppm] of offsets.entries()) {
@@ -116,19 +146,38 @@ function createServer(): McpServer {
       const point = (ppm: number) => ({ ppm, z: zOf(ppm), mtrAsym: ppm >= 0 && offsets.includes(-ppm) ? zOf(-ppm) - zOf(ppm) : null })
       const lowest = offsets.reduce((best, ppm) => (zOf(ppm) < zOf(best) ? ppm : best))
       const reply = {
-        resultKey: args.resultKey, kind: 'spectrum', parts: { spectrum: { file: 'spectrum.f32', shape: [3, n], dtype: 'float32' } },
+        resultKey: args.resultKey, kind: 'spectrum', parts: {
+          spectrum: { file: 'spectrum.f32', shape: [3, n], dtype: 'float32' },
+          ...(brain ? { tissues: { file: 'tissues.f32', shape: [3, n], dtype: 'float32' }, maps: { file: 'maps.f32', shape: [3, BRAIN.nz, BRAIN.n, BRAIN.n], dtype: 'float32' } } : {}),
+        },
         spectrum: {
           points: n, offsetRange: [Math.min(...offsets), Math.max(...offsets)], m0: null, m0Scans: 0, min: { ppm: lowest, z: zOf(lowest) },
           markers: [{ name: 'APT', target: 3.5 }, { name: 'NOE', target: -3.5 }].filter(m => offsets.includes(m.target)).map(m => ({ name: m.name, ...point(m.target) })),
           mtrAsymPeak: offsets.includes(3.5) && offsets.includes(-3.5) ? { ppm: 3.5, mtrAsym: zOf(-3.5) - zOf(3.5) } : null,
           pools: ['water', 'amide'], b0: 3,
+          ...(brain ? { tissues: names, meanOf: ['gm', 'wm'] } : {}),
         },
-        timing: { simulateMs: n * DELAY_MS }, warnings: [], device: 'cpu', phantomHash: 'sha256:fake-voxel-1',
+        timing: { simulateMs: n * DELAY_MS }, warnings: [], device: 'cpu', phantomHash: brain ? 'sha256:fake-brain-cest-1' : 'sha256:fake-voxel-1',
       }
       const target = join(OUT, args.resultKey)
       const staging = `${target}.${process.pid}.tmp`
       await mkdir(staging, { recursive: true })
       await writeFile(join(staging, 'spectrum.f32'), spectrum)
+      if (brain) {
+        const tissues = new Float32Array(names.length * n)
+        names.forEach((tissue, t) => offsets.forEach((ppm, i) => { tissues[t * n + i] = tissueZ(amideOf(tissue))(ppm) }))
+        const maps = new Float32Array(names.length * BRAIN.nz * BRAIN.n * BRAIN.n)
+        for (let k = 0; k < BRAIN.nz; k++) {
+          for (let y = 0; y < BRAIN.n; y++) {
+            for (let x = 0; x < BRAIN.n; x++) {
+              const t = brainTissue(x, y)
+              if (t >= 0) maps[((t * BRAIN.nz + k) * BRAIN.n + y) * BRAIN.n + x] = 1
+            }
+          }
+        }
+        await writeFile(join(staging, 'tissues.f32'), tissues)
+        await writeFile(join(staging, 'maps.f32'), maps)
+      }
       await writeFile(join(staging, 'meta.json'), JSON.stringify({ protocol: 'pulseos.sim/1', ...reply }))
       await rename(staging, target).catch(() => undefined)
       return { ...text(JSON.stringify({ resultKey: args.resultKey })), structuredContent: reply }
@@ -137,13 +186,16 @@ function createServer(): McpServer {
     const nx = layout.samples
     // oxlint-disable-next-line no-underscore-dangle -- `_meta` is the MCP wire name.
     const token = ctx.mcpReq._meta?.progressToken
-    const contrast = hashUnit(args.seqHash)
+    const contrast = hashUnit(args.seqHash + (args.params?.hash ?? ''))
+    const phantom = PHANTOMS.find(p => p.id === args.phantom)!
     // Image: vials at fractions of the FOV; brightness falls with T1, scaled by the sequence hash.
     const image = new Float32Array(nx * ny * 2)
     const means: Record<string, number> = {}
-    for (const vial of VIALS) {
+    for (const [index, vial] of VIALS.entries()) {
+      const tissue = phantom.tissues[index]
+      if (tissue === undefined) continue
       const value = (1 - Math.exp(-0.5 / vial.t1)) * (0.5 + contrast)
-      means[vial.name] = value
+      means[tissue] = value
       for (let y = 0; y < ny; y++) {
         for (let x = 0; x < nx; x++) {
           const dx = (x + 0.5) / nx - 0.5 - vial.x / 1.25
@@ -192,11 +244,16 @@ function createServer(): McpServer {
     await writeFile(join(staging, 'image.c64'), image)
     await writeFile(join(staging, 'kspace.c64'), kspace)
     await writeFile(join(staging, 'signal.c64'), kspace)
+    const applied = args.params === undefined ? undefined : {
+      set: args.params.set, hash: args.params.hash,
+      tissues: Object.fromEntries(Object.entries(args.params.tissues).map(([tissue, entry]) => [tissue, { entry: entry.id, ...waterPool(entry.yaml) }])),
+    }
     const reply = {
       resultKey: args.resultKey, parts,
       stats: { signalPeak: peak, echoPeak: peak, centreLine: Math.floor(ny / 2), imageMax: 0.5 + contrast, imageMean: 0.1, noiseStd: 0, tissueMeans: means, simResolution: nx, repetitions: ny },
       timing: { simulateMs: ny * DELAY_MS }, grid: { nx, ny, fov: [0.2, 0.2], cartesian: true, samplesPerAdc: nx, adcCount: ny },
-      warnings: [], device: 'cpu', phantomHash: PHANTOMS.find(p => p.id === args.phantom)!.hash,
+      warnings: [], device: 'cpu', phantomHash: phantom.hash,
+      ...(applied === undefined ? {} : { params: applied }),
     }
     await writeFile(join(staging, 'meta.json'), JSON.stringify({ protocol: 'pulseos.sim/1', ...reply }))
     await rename(staging, target).catch(() => undefined)

@@ -25,7 +25,10 @@ const SCRIPT: ScriptStep[] = [
   { tool: 'sim_run', input: { rev: 1, phantom: 'tubes', cause: 'baseline again (cached)' } },
   { tool: 'sim_run', input: { phantom: 'nope', cause: 'unknown phantom' } },
   { tool: 'sim_summary', input: { rev: 2 } },
-  { tool: 'sim_run', input: { phantom: 'voxel', cause: 'Z-spectrum without a parameter set' } },
+  { tool: 'sim_run', input: { rev: 2, phantom: 'brainweb-axial', params: 'brainweb-3t-gm', cause: 'one entry for every tissue' } },
+  { tool: 'sim_run', input: { rev: 2, params: 'Wang_3T--GM_3T_001_bmsim', cause: 'upstream entry, not synced' } },
+  { tool: 'sim_summary', input: { params: 'tubes-3t' } },
+  { tool: 'sim_run', input: { phantom: 'voxel', cause: 'Z-spectrum with the default set, not synced' } },
   { tool: 'sim_run', input: { phantom: 'voxel', params_yaml: 'water_pool: {f: 1.0, t1: 1.0, t2: 0.04}\nb0: 3\n', params_name: 'water-only', cause: 'Z-spectrum' } },
   { tool: 'sim_summary', input: { phantom: 'voxel' } },
   { text: 'At flip 30 [[sim:r2/tubes]] the vials are brighter than at flip 15 [[sim:r1/tubes]].' },
@@ -71,6 +74,7 @@ describe('dsh headless: build, simulate and explain the contrast in one turn', (
     expect(results.map(r => [r.tool, r.isError])).toEqual([
       ['sim_run', true], ['seq_build', false], ['sim_summary', true], ['sim_run', false], ['seq_set_params', false],
       ['sim_run', false], ['sim_run', false], ['sim_run', true], ['sim_summary', false],
+      ['sim_run', false], ['sim_run', true], ['sim_summary', false],
       ['sim_run', true], ['sim_run', false], ['sim_summary', false],
     ])
     expect(results[0]!.text).toContain('no sequence has been built in this session yet')
@@ -79,16 +83,22 @@ describe('dsh headless: build, simulate and explain the contrast in one turn', (
     expect(results[5]!.text).toContain('Compared with r1 on the same phantom:')
     expect(results[6]!.text).toContain('from cache')
     expect(results[7]!.text).toContain('has no phantom "nope"')
-    expect(results[9]!.text).toContain('needs a parameter set')
-    expect(results[10]!.text).toContain('Z-spectrum (one voxel): 17 offsets from -4 to 4 ppm at 3 T')
-    expect(results[10]!.text).toContain('Parameter set: water-only')
-    expect(results[10]!.text).toMatch(/APT point \(3\.5 ppm\): Z = [\d.]+, MTRasym = [\d.]+%/)
+    expect(results[3]!.text).toContain('Parameters: set tubes-3t; fat-like tubes-3t-fat-like (T1 0.37 s, T2 0.125 s, PD 1)')
+    expect(results[3]!.text).toContain('From pulseos, TUBES in sims/mrzero-mcp')
+    expect(results[9]!.text).toContain('Parameters: set brainweb-3t-gm; gm/wm/csf/vessels/fat brainweb-3t-gm (T1 1.56 s, T2 0.083 s, PD 0.8)')
+    expect(results[10]!.text).toMatch(/"Wang_3T--GM_3T_001_bmsim".*has not been downloaded.*pnpm run sim-library:sync/)
+    expect(results[11]!.text).toContain('Simulation [[sim:r1/tubes]]')
+    expect(results[11]!.text).toContain('The latest simulation attempt (r2, tubes) failed')
+    expect(results[12]!.text).toMatch(/"WM_3T_default_7pool_bmsim".*has not been downloaded/)
+    expect(results[13]!.text).toContain('Z-spectrum (one voxel): 17 offsets from -4 to 4 ppm at 3 T')
+    expect(results[13]!.text).toContain('Parameters: inline YAML "water-only" for every tissue')
+    expect(results[13]!.text).toMatch(/APT point \(3\.5 ppm\): Z = [\d.]+, MTRasym = [\d.]+%/)
     await expect(results.map(r => `## ${r.tool}${r.isError ? ' (error)' : ''}\n${normalize(r.text)}`).join('\n\n'))
       .toMatchFileSnapshot('./__snapshots__/headless-sim-tool-results.md')
   })
 
   it('stores each distinct result once, by content key', async () => {
     const entries = (await readdir(join(scratch, 'data/sim'))).filter(name => /^[0-9a-f]{64}$/.test(name))
-    expect(entries).toHaveLength(3)
+    expect(entries).toHaveLength(4)
   })
 })

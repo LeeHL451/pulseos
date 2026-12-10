@@ -45,6 +45,10 @@ class Result:
     stats: dict
     timing: dict[str, float]
     warnings: list[str] = field(default_factory=list)
+    # Phantoms with tissue maps: Z per tissue [T, n] (offsets as in ``spectrum``) and the
+    # proton-density-weighted tissue fractions [T, nz, ny, nx], tissues in ``stats["tissues"]`` order.
+    tissue_z: np.ndarray | None = None
+    tissue_maps: np.ndarray | None = None
 
 
 def params_hash(params_yaml: str) -> str:
@@ -205,6 +209,52 @@ def simulate(seq_text: str, params_yaml: str, progress: Callable[[int, int], Non
                   stats=_stats(offsets, z, asym, m0, int(is_m0.sum()), params, pools), timing=timing, warnings=warnings)
 
 
+#: Tissues whose voxels make up the reported mean spectrum of a brain phantom, when it has them.
+PARENCHYMA = ("gm", "wm")
+
+
+def simulate_tissues(seq_text: str, entries: dict[str, str], fractions: dict[str, np.ndarray],
+                     progress: Callable[[int, int], None]) -> Result:
+    """One Z-spectrum per distinct YAML, then the maps a viewer needs to mix any voxel's spectrum.
+
+    ``entries`` maps each tissue of ``fractions`` to its YAML text. A voxel's Z is
+    sum_t(w_t Z_t) / sum_t(w_t) with w_t = water_pool.f of the tissue times its fraction in the voxel.
+    The reported spectrum is that mix over all voxels of gm and wm (all tissues when there are none).
+    """
+    names = sorted(fractions)
+    unique = list(dict.fromkeys(entries[name] for name in names))
+    spectra: dict[str, Result] = {}
+    for index, yaml_text in enumerate(unique):
+        def step(current: int, total: int, base: int = index) -> None:
+            progress(base * total + current, len(unique) * total)
+        spectra[yaml_text] = simulate(seq_text, yaml_text, step)
+    first = spectra[unique[0]]
+    offsets = first.spectrum[0]
+    for result in spectra.values():
+        if result.spectrum.shape != first.spectrum.shape or not np.allclose(result.spectrum[0], offsets):
+            raise SimulationError("the tissues' parameter sets measure different offsets; use one sequence for every tissue")
+    params = {yaml_text: _parameters(yaml_text)[0] for yaml_text in unique}
+    tissue_z = np.stack([spectra[entries[n]].spectrum[1] for n in names]).astype(np.float64)
+    pd = np.array([float(params[entries[n]].water_pool.f) for n in names])
+    # [T, nx, ny, nz] -> [T, nz, ny, nx], so one axial slice is contiguous in the stored file.
+    maps = np.stack([fractions[n] for n in names]).transpose(0, 3, 2, 1) * pd.reshape(-1, 1, 1, 1)
+    chosen = [i for i, n in enumerate(names) if n in PARENCHYMA] or list(range(len(names)))
+    weight = maps[chosen].reshape(len(chosen), -1).sum(axis=1)
+    if weight.sum() <= 0:
+        raise SimulationError("the phantom has no proton density in its tissues; there is no Z-spectrum to report")
+    z = (weight[:, None] * tissue_z[chosen]).sum(axis=0) / weight.sum()
+    asym = mtr_asym(offsets, z)
+    with_mt = next((params[entries[names[i]]] for i in chosen if params[entries[names[i]]].mt_pool is not None), params[entries[names[chosen[0]]]])
+    pools = list(dict.fromkeys(pool for result in spectra.values() for pool in result.stats["pools"]))
+    stats = _stats(offsets.astype(np.float64), z, asym, first.stats["m0"], first.stats["m0Scans"], with_mt, pools)
+    stats["tissues"] = names
+    stats["meanOf"] = [names[i] for i in chosen]
+    timing = {key: sum(r.timing.get(key, 0.0) for r in spectra.values()) for key in first.timing}
+    warnings = list(dict.fromkeys(w for r in spectra.values() for w in r.warnings))
+    return Result(spectrum=np.stack([offsets, z, asym]).astype(np.float32), stats=stats, timing=timing, warnings=warnings,
+                  tissue_z=tissue_z.astype(np.float32), tissue_maps=maps.astype(np.float32))
+
+
 def write_result(root: Path, key: str, result: Result, meta: dict) -> dict:
     """Write the spectrum as little-endian float32 plus ``meta.json`` under ``root/<key>``."""
     target = root / key
@@ -212,9 +262,12 @@ def write_result(root: Path, key: str, result: Result, meta: dict) -> dict:
         return json.loads((target / "meta.json").read_text())["parts"]
     root.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{key[:12]}-", dir=root))
-    parts = {"spectrum": {"file": "spectrum.f32", "shape": list(result.spectrum.shape), "dtype": "float32"}}
+    arrays = {"spectrum": result.spectrum, "tissues": result.tissue_z, "maps": result.tissue_maps}
+    arrays = {name: array for name, array in arrays.items() if array is not None}
+    parts = {name: {"file": f"{name}.f32", "shape": list(array.shape), "dtype": "float32"} for name, array in arrays.items()}
     try:
-        np.ascontiguousarray(result.spectrum, dtype="<f4").tofile(staging / "spectrum.f32")
+        for name, array in arrays.items():
+            np.ascontiguousarray(array, dtype="<f4").tofile(staging / f"{name}.f32")
         (staging / "meta.json").write_text(json.dumps({**meta, "parts": parts}, allow_nan=False))
         for child in staging.iterdir():
             os.chmod(child, 0o644)

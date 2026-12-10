@@ -30,8 +30,6 @@ export interface EngineConfig {
   fakeDelayMs: number
   /** Phantom used when a request names none; null uses the service's `defaultPhantom`. */
   defaultPhantom: string | null
-  /** Absolute path of a pulseq-cest parameter-set YAML sent when a request carries none; null sends none. */
-  paramsFile: string | null
 }
 
 /** A resolved process to spawn. */

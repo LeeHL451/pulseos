@@ -1,0 +1,22 @@
+{
+  "id": "tubes-3t-long-T2",
+  "title": "Tubes phantom vial long-T2 at 3 T",
+  "source": {
+    "kind": "pulseos"
+  },
+  "references": [
+    {
+      "citation": "TUBES in sims/mrzero-mcp/src/mrzero_mcp/phantoms.py"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "long-T2"
+    ],
+    "fieldStrengthT": 3,
+    "phantoms": [
+      "tubes"
+    ]
+  },
+  "notes": "Numbers copied unchanged from phantoms.py: T1 1.2 s, T2 0.3 s, PD 0.9. A PulseOS test value chosen for contrast; no external source. Vial position and radius belong to the phantom, not to this entry."
+}

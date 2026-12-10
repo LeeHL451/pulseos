@@ -13,6 +13,8 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from test_params import library_params
+
 SEQ = Path(os.environ.get("MRZERO_TEST_SEQ", Path(__file__).parent / "data/gre2d.seq"))
 
 
@@ -63,6 +65,27 @@ def test_tools_and_simulate(tmp_path: Path) -> None:
     means = reply["stats"]["tissueMeans"]
     # Spoiled GRE, TR 10 ms, flip 15 deg: short-T1 fat-like vial brighter than the long-T1 CSF-like one.
     assert means["fat-like"] > means["csf-like"]
+
+
+def test_simulate_with_params_reports_and_stores_what_was_applied(tmp_path: Path) -> None:
+    sent = library_params("tubes-3t")
+    missing = {**sent, "tissues": {k: v for k, v in sent["tissues"].items() if k != "gm-like"}}
+
+    async def body(session: ClientSession):
+        ok = await session.call_tool("simulate", {"seqText": SEQ.read_text(), "seqHash": "h", "phantom": "tubes",
+                                                  "resultKey": key("p"), "params": sent})
+        bad = await session.call_tool("simulate", {"seqText": SEQ.read_text(), "seqHash": "h", "phantom": "tubes",
+                                                   "resultKey": key("q"), "params": missing})
+        return ok, bad
+
+    ok, bad = anyio.run(_session, tmp_path, body)
+    assert not ok.isError, ok.content
+    expected = {"set": "tubes-3t", "hash": sent["hash"]}
+    assert {k: ok.structuredContent["params"][k] for k in expected} == expected
+    assert ok.structuredContent["params"]["tissues"]["wm-like"] == {"entry": "tubes-3t-wm-like", "t1": 0.83, "t2": 0.075, "pd": 0.7}
+    meta = json.loads((tmp_path / key("p") / "meta.json").read_text())
+    assert meta["params"] == ok.structuredContent["params"]
+    assert bad.isError and 'no entry for tissue "gm-like"' in bad.content[0].text and "engine error" not in bad.content[0].text
 
 
 def test_rejects_bad_inputs(tmp_path: Path) -> None:

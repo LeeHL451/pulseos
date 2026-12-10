@@ -1,6 +1,6 @@
 /** The pulseos.sim/1 reply checks and [[sim:...]] tokens. */
 import { describe, expect, it } from 'vitest'
-import { decodePart, findSimReferences, formatSimReference, isPartInfo, isResultKey, parseEngineInfo, parsePhantoms, parseSimulateReply } from '../src/index.ts'
+import { decodePart, findSimReferences, formatSimReference, isPartInfo, isResultKey, parseEngineInfo, parsePhantoms, parseSimParams, parseSimulateReply } from '../src/index.ts'
 
 const key = 'a'.repeat(64)
 const part = (file: string) => ({ file, shape: [2, 2], dtype: 'complex64' })
@@ -21,6 +21,13 @@ describe('pulseos.sim/1 replies', () => {
     expect(parseSimulateReply(reply)).toMatchObject({ resultKey: key, warnings: [], device: 'unknown' })
   })
 
+  it('keeps the parameters an engine reports and rejects malformed ones', () => {
+    const params = { set: 's', hash: `sha256:${'a'.repeat(64)}`, tissues: { gm: { entry: 'e', t1: 1.3, t2: 0.1, pd: 0.8 } } }
+    expect(parseSimulateReply({ ...reply, params }).params).toEqual(params)
+    expect(parseSimulateReply(reply).params).toBeUndefined()
+    expect(() => parseSimulateReply({ ...reply, params: { ...params, tissues: { gm: { entry: 'e' } } } })).toThrow('params for tissue "gm"')
+  })
+
   it('rejects replies that could escape the result directory or lack parts', () => {
     expect(() => parseSimulateReply({ ...reply, resultKey: '../etc' })).toThrow('resultKey')
     expect(() => parseSimulateReply({ ...reply, parts: { ...reply.parts, image: part('../x.c64') } })).toThrow('"image"')
@@ -33,6 +40,17 @@ describe('pulseos.sim/1 replies', () => {
     expect(() => parseSimulateReply({ ...spectrum, spectrum: undefined })).toThrow('spectrum summary')
     expect(() => parseSimulateReply({ ...spectrum, parts: reply.parts })).toThrow('"spectrum"')
     expect(() => parseSimulateReply({ ...spectrum, parts: { spectrum: { file: 'spectrum.f32', shape: [3, 4], dtype: 'float32' } } })).toThrow('does not match')
+  })
+
+  it('accepts tissue spectra and maps only together, with their tissue names and matching shapes', () => {
+    const tissues = { file: 'tissues.f32', shape: [2, 5], dtype: 'float32' }
+    const maps = { file: 'maps.f32', shape: [2, 3, 4, 4], dtype: 'float32' }
+    const brain = { ...spectrum, parts: { ...spectrum.parts, tissues, maps }, spectrum: { ...spectrum.spectrum, tissues: ['gm', 'wm'], meanOf: ['gm', 'wm'] } }
+    expect(parseSimulateReply(brain)).toMatchObject({ kind: 'spectrum' })
+    expect(() => parseSimulateReply({ ...brain, parts: { ...spectrum.parts, tissues } })).toThrow('both parts')
+    expect(() => parseSimulateReply({ ...brain, spectrum: spectrum.spectrum })).toThrow('both parts')
+    expect(() => parseSimulateReply({ ...brain, parts: { ...brain.parts, tissues: { ...tissues, shape: [3, 5] } } })).toThrow('tissues part')
+    expect(() => parseSimulateReply({ ...brain, parts: { ...brain.parts, maps: { ...maps, shape: [2, 16] } } })).toThrow('maps part')
     expect(() => parseSimulateReply({ ...reply, kind: 'movie' })).toThrow('unknown result kind')
   })
 
@@ -65,5 +83,20 @@ describe('[[sim:...]] references', () => {
     expect(tokens.map(t => [t.rev, t.phantom, t.engine])).toEqual([[3, 'brainweb-axial', null], [4, 'tubes', 'mrzero']])
     expect(formatSimReference(3, 'tubes')).toBe('[[sim:r3/tubes]]')
     expect(formatSimReference(3, 'tubes', 'koma')).toBe('[[sim:r3/tubes@koma]]')
+  })
+})
+
+describe('simulation parameters', () => {
+  const params = { set: 'brainweb-3t', hash: `sha256:${'b'.repeat(64)}`, tissues: { '*': { id: 'x', yaml: 'water_pool: {f: 1, t1: 1, t2: 0.1}\n' } } }
+
+  it('accepts resolved parameters', () => {
+    expect(parseSimParams(params)).toEqual(params)
+  })
+
+  it('names the first malformed field', () => {
+    expect(() => parseSimParams(undefined)).toThrow('params must be an object')
+    expect(() => parseSimParams({ ...params, set: '' })).toThrow('params.set')
+    expect(() => parseSimParams({ ...params, hash: 'abc' })).toThrow('params.hash')
+    expect(() => parseSimParams({ ...params, tissues: { gm: { id: 'x' } } })).toThrow('params.tissues["gm"]')
   })
 })

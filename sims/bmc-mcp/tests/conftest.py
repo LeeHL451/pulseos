@@ -65,9 +65,30 @@ def key(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-async def session(out: Path, body):
-    params = StdioServerParameters(command=sys.executable, args=["-m", "bmc_mcp.server", "--out", str(out)])
+async def session(out: Path, body, phantoms: Path | None = None):
+    # Without a phantom directory the server must not pick up a brain prepared on this machine.
+    phantoms = phantoms or out / "no-phantoms"
+    params = StdioServerParameters(command=sys.executable, args=["-m", "bmc_mcp.server", "--out", str(out), "--phantoms", str(phantoms)])
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as client:
             await client.initialize()
             return await body(client)
+
+
+def voxel_params(yaml_text: str, tissue: str = "*") -> dict:
+    """``params`` as the host sends it: one entry for the voxel."""
+    import hashlib
+    return {"set": "test", "hash": "sha256:" + hashlib.sha256(yaml_text.encode()).hexdigest(), "tissues": {tissue: {"id": "test", "yaml": yaml_text}}}
+
+
+def small_brain(directory: Path) -> Path:
+    """A 6 x 6 x 2 stand-in for the prepared BrainWeb head: wm in the middle, gm around it, the rest csf."""
+    directory.mkdir(parents=True, exist_ok=True)
+    x, y = np.meshgrid(np.arange(6) - 2.5, np.arange(6) - 2.5, indexing="ij")
+    r = np.hypot(x, y)
+    shells = {"wm": r < 1.5, "gm": (r >= 1.5) & (r < 2.5), "csf": r >= 2.5}
+    maps = {f"tissue_{name}": np.repeat(mask[..., None], 2, axis=2).astype(np.float32) for name, mask in shells.items()}
+    maps["tissue_vessels"] = np.zeros((6, 6, 2), np.float32)
+    maps["tissue_fat"] = np.zeros((6, 6, 2), np.float32)
+    np.savez_compressed(directory / "brainweb-3d.npz", FOV=np.array([0.012, 0.012, 0.004], np.float32), **maps)
+    return directory

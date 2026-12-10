@@ -1,0 +1,16 @@
+{
+  "id": "brainweb-3t",
+  "title": "BrainWeb tissues at 3 T",
+  "description": "T1, T2 and proton density of the five BrainWeb tissues at 3 T, as MRzero-Core defines them. The values the MRzero engine used before parameter sets existed.",
+  "phantoms": [
+    "brainweb-axial",
+    "brainweb-3d"
+  ],
+  "tissues": {
+    "gm": "brainweb-3t-gm",
+    "wm": "brainweb-3t-wm",
+    "csf": "brainweb-3t-csf",
+    "vessels": "brainweb-3t-vessels",
+    "fat": "brainweb-3t-fat"
+  }
+}

@@ -1,11 +1,12 @@
 """MCP server (stdio) implementing the PulseOS simulation tool contract ``pulseos.sim/1`` with BMCTool.
 
-Tools: ``engine_info``, ``list_phantoms``, ``simulate``. ``simulate`` takes the ``.seq`` text and a
-pulseq-cest parameter-set YAML inline, writes the Z-spectrum to ``<out>/<resultKey>/`` and returns
+Tools: ``engine_info``, ``list_phantoms``, ``simulate``. ``simulate`` takes the ``.seq`` text and the
+parameter set (``params``: pulseq-cest YAML text per tissue; the voxel uses ``*`` or its only entry), writes the Z-spectrum to ``<out>/<resultKey>/`` and returns
 only metadata; it reports ``notifications/progress`` once per measured offset when the caller
 passes a progress token, and stops between offsets when the caller cancels.
 
-Configuration (flags or environment): ``--out``/``BMC_OUT`` result directory. ``--device`` is
+Configuration (flags or environment): ``--out``/``BMC_OUT`` result directory, ``--phantoms``/
+``BMC_PHANTOMS`` directory of the prepared ``brainweb-3d`` phantom (``bmc-mcp prepare-phantoms``). ``--device`` is
 accepted for launcher compatibility; the engine runs on the CPU.
 
 stdout carries the MCP stream only: at startup the original stdout descriptor is kept for MCP and
@@ -14,7 +15,6 @@ descriptor 1 is pointed at stderr, so prints from BMCTool or pypulseq cannot cor
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 import re
 import sys
@@ -29,16 +29,6 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 PROTOCOL = "pulseos.sim/1"
 KEY_RE = re.compile(r"^[0-9a-f]{64}$")
-# The engine simulates one voxel; the tissue is the parameter set, so there is one phantom.
-VOXEL = {
-    "id": "voxel",
-    "title": "Single voxel",
-    "description": "One voxel whose pools (water, MT, CEST) come from the parameter set.",
-    "dims": [1, 1, 1],
-    "fov": [0.0, 0.0, 0.0],
-    "tissues": [],
-    "hash": "sha256:" + hashlib.sha256(b"bmc-mcp voxel 1").hexdigest(),
-}
 
 
 def _isolate_stdout() -> int:
@@ -50,10 +40,43 @@ def _isolate_stdout() -> int:
     return mcp_fd
 
 
-def build_server(out: Path):
+def voxel_yaml(params: dict[str, Any] | None) -> str:
+    """The YAML text of the voxel: the ``*`` entry, or the only entry of the set."""
+    if not params:
+        raise ToolError("the bmc engine needs a parameter set: a pulseq-cest sim-library YAML (water_pool, mt_pool, cest_pool, b0)")
+    tissues = params.get("tissues")
+    if not isinstance(tissues, dict) or not tissues:
+        raise ToolError("params.tissues must name at least one entry")
+    entry = tissues.get("*") if "*" in tissues else next(iter(tissues.values())) if len(tissues) == 1 else None
+    if entry is None:
+        raise ToolError(f'the bmc engine simulates one voxel, but parameter set "{params.get("set")}" names several tissues '
+                        f'({", ".join(sorted(tissues))}); choose a single-entry set such as {next(iter(tissues.values())).get("id")}')
+    if not isinstance(entry, dict) or not isinstance(entry.get("yaml"), str) or not entry["yaml"]:
+        raise ToolError("each params.tissues entry needs its yaml text")
+    return entry["yaml"]
+
+
+def tissue_yaml(params: dict[str, Any] | None, tissues: list[str]) -> dict[str, str]:
+    """The YAML text per tissue of a brain phantom: the tissue's own entry, else ``*``."""
+    if not params or not isinstance(params.get("tissues"), dict):
+        raise ToolError("the bmc engine needs a parameter set with an entry per tissue (or *) for this phantom")
+    entries = params["tissues"]
+    missing = [t for t in tissues if t not in entries and "*" not in entries]
+    if missing:
+        raise ToolError(f'parameter set "{params.get("set")}" has no entry for tissue(s) {", ".join(missing)}')
+    found = {t: (entries.get(t) or entries.get("*")) for t in tissues}
+    if not all(isinstance(e, dict) and isinstance(e.get("yaml"), str) and e["yaml"] for e in found.values()):
+        raise ToolError("each params.tissues entry needs its yaml text")
+    return {t: e["yaml"] for t, e in found.items()}
+
+
+def build_server(out: Path, phantom_dir: Path | None = None):
     import anyio
 
-    from .simulate import Cancelled, SimulationError, params_hash, simulate, write_result
+    from .phantoms import VOXEL, PhantomLibrary
+    from .simulate import Cancelled, SimulationError, params_hash, simulate, simulate_tissues, write_result
+
+    library = PhantomLibrary(phantom_dir)
 
     lock = threading.Lock()
     mcp = FastMCP("bmc-mcp", instructions="PulseOS simulation engine (BMCTool, Bloch-McConnell). Tool contract pulseos.sim/1.")
@@ -80,22 +103,28 @@ def build_server(out: Path):
     def engine_info() -> dict[str, Any]:
         return info()
 
-    @mcp.tool(description="Phantoms this engine can simulate: one voxel, defined by the parameter set.")
+    @mcp.tool(description="Phantoms this engine can simulate: one voxel defined by the parameter set, and the 3D BrainWeb head when prepared.")
     def list_phantoms() -> dict[str, Any]:
-        return {"phantoms": [VOXEL]}
+        return {"phantoms": library.all()}
 
     @mcp.tool(name="simulate", description="Simulate a pulseq-cest .seq file with a pulseq-cest parameter-set YAML (Bloch-McConnell). "
               "The Z-spectrum is written to the result directory under resultKey; the reply carries metadata only.")
     async def simulate_tool(seqText: str, seqHash: str, phantom: str, resultKey: str, ctx: Context,
-                            paramsYaml: str | None = None, settings: dict[str, Any] | None = None) -> dict[str, Any]:
+                            params: dict[str, Any] | None = None, settings: dict[str, Any] | None = None) -> dict[str, Any]:
         if not KEY_RE.match(resultKey):
             raise ToolError("resultKey must be 64 lowercase hex digits")
-        if phantom != VOXEL["id"]:
-            raise ToolError(f'unknown phantom "{phantom}"; the bmc engine has one phantom: {VOXEL["id"]}')
+        brain = library.brain(phantom) if phantom != VOXEL["id"] else None
+        if phantom != VOXEL["id"] and brain is None:
+            raise ToolError(f'unknown phantom "{phantom}"; phantoms: {", ".join(p["id"] for p in library.all())}')
         if settings:
             raise ToolError(f"unknown settings: {', '.join(sorted(settings))}; the bmc engine takes its options from the parameter set")
-        if not paramsYaml:
-            raise ToolError("the bmc engine needs a parameter set: a pulseq-cest sim-library YAML (water_pool, mt_pool, cest_pool, b0)")
+        if brain is None:
+            params_yaml = voxel_yaml(params)
+            phantom_info = VOXEL
+        else:
+            entries = tissue_yaml(params, brain.names)
+            params_yaml = "\n---\n".join(entries[t] for t in brain.names)
+            phantom_info = brain.info()
         cancel = threading.Event()
 
         def progress(done: int, total: int) -> None:
@@ -111,12 +140,12 @@ def build_server(out: Path):
                 if cancel.is_set():
                     raise Cancelled()
                 started = time.perf_counter()
-                result = simulate(seqText, paramsYaml, progress)
+                result = simulate(seqText, params_yaml, progress) if brain is None else simulate_tissues(seqText, entries, brain.tissues, progress)
                 result.timing["totalMs"] = (time.perf_counter() - started) * 1e3
                 reply = {"resultKey": resultKey, "kind": "spectrum", "spectrum": result.stats, "timing": result.timing,
-                         "warnings": result.warnings, "device": "cpu", "phantomHash": VOXEL["hash"],
-                         "paramsHash": params_hash(paramsYaml)}
-                meta = {"protocol": PROTOCOL, "engine": info(), "phantom": VOXEL, "seqHash": seqHash, **reply}
+                         "warnings": result.warnings, "device": "cpu", "phantomHash": phantom_info["hash"],
+                         "paramsHash": params_hash(params_yaml)}
+                meta = {"protocol": PROTOCOL, "engine": info(), "phantom": phantom_info, "seqHash": seqHash, **reply}
                 return {**reply, "parts": write_result(out, resultKey, result, meta)}
 
         try:
@@ -138,16 +167,23 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="bmc-mcp", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command")
     serve = sub.add_parser("serve", help="run the MCP server on stdio (default)")
-    for p in (parser, serve):
+    prep = sub.add_parser("prepare-phantoms", help="download BrainWeb and store the 3D brain phantom")
+    for p in (parser, serve, prep):
         p.add_argument("--out", default=os.environ.get("BMC_OUT"))
         p.add_argument("--device", default="cpu", help="auto or cpu; the engine has no GPU path")
+        p.add_argument("--phantoms", default=os.environ.get("BMC_PHANTOMS", str(Path.home() / ".cache/bmc-mcp/phantoms")))
     args = parser.parse_args(argv)
+    if args.command == "prepare-phantoms":
+        from .phantoms import prepare_brainweb_3d
+
+        print(prepare_brainweb_3d(Path(args.phantoms)))
+        return
     if not args.out:
         parser.error("--out (or BMC_OUT) is required")
     if args.device not in ("auto", "cpu"):
         raise SystemExit(f'bmc-mcp: device "{args.device}" is not supported; the engine runs on the CPU')
     mcp_fd = _isolate_stdout()
-    server = build_server(Path(args.out))
+    server = build_server(Path(args.out), Path(args.phantoms))
 
     import anyio
     from mcp.server.stdio import stdio_server

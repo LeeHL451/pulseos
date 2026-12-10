@@ -48,15 +48,14 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
       { text: 'The short-T1 vial is brightest.' },
       { tool: 'seq_set_params', input: { params: [{ name: 'flip_angle', value: 30 }], cause: 'flip 15 -> 30 deg' } },
       { text: 'Raised the flip angle.' },
-      { tool: 'sim_run', input: { phantom: 'broken', cause: 'a phantom that fails' } },
+      { tool: 'sim_run', input: { phantom: 'broken', params: 'brainweb-3t-gm', cause: 'a phantom that fails' } },
       { text: 'That simulation failed.' },
     ])
     scratch = mkdtempSync(join(tmpdir(), 'pulseos-sim-web-'))
     const overlay = join(scratch, 'test.patch.yml')
-    writeFileSync(join(scratch, 'wm.yaml'), 'water_pool: {f: 1.0, t1: 1.0, t2: 0.04}\nb0: 3\n')
     writeFileSync(overlay, `- id: pulseos-seq-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    confine: ${landlockAbi >= 4}\n`
-      + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    engines:\n`
-      + `      fake:\n        launcher: fake\n        fakeDelayMs: 40\n        paramsFile: ${JSON.stringify(join(scratch, 'wm.yaml'))}\n      down:\n        launcher: local\n        command: [${JSON.stringify(join(scratch, 'no-such-engine'))}]\n`
+      + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    defaultParams: { brainweb-axial: brainweb-3t, tubes: tubes-3t, voxel: brainweb-3t-wm, brain-cest: brainweb-3t }\n    engines:\n`
+      + `      fake:\n        launcher: fake\n        fakeDelayMs: 40\n      down:\n        launcher: local\n        command: [${JSON.stringify(join(scratch, 'no-such-engine'))}]\n`
       + `- id: workspace-controller\n  config:\n    documentsDirectory: ${JSON.stringify(join(scratch, 'Documents'))}\n`)
     child = spawn(process.execPath, [join(repo, 'scripts/dsh.mjs'), 'web', '--patch', overlay, '--no-open', '--host', '127.0.0.1', '--port', '0'], {
       env: { ...process.env, DSH_HOME: join(scratch, 'home'), DEEPSEEK_BASE_URL: llm.url, DEEPSEEK_API_KEY: 'mock-key' },
@@ -172,6 +171,50 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     await shot('8-failed')
   }, 90_000)
 
+  it('lists the parameter sets of the phantom, shows a run with a non-default set', async () => {
+    const picker = panel().getByRole('combobox', { name: 'Parameter set' })
+    expect(await picker.inputValue()).toBe('tubes-3t')
+    const options = await picker.locator('option').evaluateAll(nodes => nodes.map(n => ({ value: n.getAttribute('value'), text: n.textContent, disabled: n.hasAttribute('disabled'), title: n.getAttribute('title') })))
+    expect(options[0]).toMatchObject({ value: 'tubes-3t', text: 'Relaxation tubes at 3 T (default)', disabled: false })
+    expect(options.some(o => o.value === 'brainweb-3t')).toBe(false)
+    const implicit = options.findIndex(o => o.value === 'tubes-3t-wm-like')
+    expect(implicit).toBeGreaterThan(0)
+    expect(options.find(o => o.value === 'Wang_3T--GM_3T_001_bmsim')).toMatchObject({ disabled: true })
+    expect(options.find(o => o.value === 'Wang_3T--GM_3T_001_bmsim')!.title).toContain('pnpm run sim-library:sync')
+    await shot('9a-params')
+    await picker.selectOption('tubes-3t-wm-like')
+    await panel().getByRole('button', { name: /Simulate/ }).first().click()
+    await expect.poll(() => panel().getByText('params tubes-3t-wm-like').count(), { timeout: 30_000 }).toBeGreaterThan(0)
+    expect(await panel().getByRole('combobox', { name: 'Run' }).locator('option').nth(1).textContent()).toContain('r2 · tubes · tubes-3t-wm-like')
+    await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('brainweb-axial')
+    expect(await picker.inputValue()).toBe('brainweb-3t')
+    await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('tubes')
+    expect(await picker.inputValue()).toBe('tubes-3t')
+  }, 60_000)
+
+  it('simulates the revision the Sequence tab shows, and marks the run stale when the Sequence tab moves on', async () => {
+    const viewer = () => page.locator('[data-pulseos-viewer]')
+    await page.getByRole('tab', { name: /Sequence/ }).first().click()
+    await viewer().getByRole('combobox', { name: 'Revision' }).selectOption('1')
+    await page.getByRole('tab', { name: /Simulation/ }).first().click()
+    await expect.poll(() => panel().getByRole('combobox', { name: 'Revision' }).locator('option').first().textContent(), { timeout: 15_000 }).toBe('viewer (r1)')
+    await panel().getByRole('combobox', { name: 'Parameter set' }).selectOption('tubes-3t')
+    await panel().getByRole('button', { name: /Simulate/ }).first().click()
+    await expect.poll(() => panel().locator('canvas[role="img"]').getAttribute('aria-label'), { timeout: 30_000 }).toBe('Simulated image magnitude, r1, tubes')
+    expect(await panel().locator('[data-pulseos-sim-stale]').count()).toBe(0)
+    await shot('9b-viewer-r1')
+    await page.getByRole('tab', { name: /Sequence/ }).first().click()
+    await viewer().getByRole('combobox', { name: 'Revision' }).selectOption('latest')
+    await page.getByRole('tab', { name: /Simulation/ }).first().click()
+    const stale = panel().locator('[data-pulseos-sim-stale]')
+    await stale.waitFor({ timeout: 15_000 })
+    expect(await stale.textContent()).toContain('r1 → r2')
+    await shot('9c-viewer-stale')
+    await stale.getByRole('button', { name: 'Simulate r2' }).click()
+    await expect.poll(() => panel().locator('canvas[role="img"]').getAttribute('aria-label'), { timeout: 30_000 }).toBe('Simulated image magnitude, r2, tubes')
+    expect(await stale.count()).toBe(0)
+  }, 90_000)
+
   it('shows an engine that cannot start as unavailable', async () => {
     await panel().getByRole('combobox', { name: 'Engine' }).selectOption('down')
     await panel().getByRole('button', { name: /Simulate/ }).first().click()
@@ -194,7 +237,8 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     expect(await rows.nth(0).textContent()).toContain('0 ppm')
     expect(await rows.nth(1).textContent()).toMatch(/APT.*3\.5 ppm.*MTRasym/)
     expect(await panel().getByRole('tab').allTextContents()).toEqual(['Z-spectrum', 'MTRasym'])
-    expect(await panel().textContent()).toContain('17 offsets · -4 to 4 ppm · 3 T · wm')
+    expect(await panel().textContent()).toContain('17 offsets · -4 to 4 ppm · 3 T')
+    expect(await panel().textContent()).toContain('params brainweb-3t-wm')
     // The highest offset is on the left: hovering the left edge names +4 ppm.
     const box = (await canvas.boundingBox())!
     await page.mouse.move(box.x + 46, box.y + box.height / 2)
@@ -203,12 +247,35 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     await panel().getByRole('tab', { name: 'MTRasym' }).click()
     await expect.poll(() => canvas.getAttribute('aria-label')).toBe('Simulated MTRasym, r2, voxel')
     await shot('11-mtrasym')
+    await panel().getByRole('tab', { name: 'Z-spectrum' }).click()
+  }, 90_000)
+
+  it('maps a 3D spectral run slice by slice and plots the Z-spectrum of the voxel under the pointer', async () => {
+    await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('brain-cest')
+    await panel().getByRole('button', { name: /Simulate/ }).first().click()
+    const map = panel().locator('canvas[aria-label^="Simulated Z map"]')
+    await expect.poll(() => map.getAttribute('data-loaded'), { timeout: 30_000 }).toBe('true')
+    expect(await map.getAttribute('aria-label')).toBe('Simulated Z map at 3.5 ppm, slice 1, r2, brain-cest')
+    const plot = panel().locator('canvas[aria-label^="Simulated Z-spectrum"]')
+    expect(await plot.getAttribute('aria-label')).toBe('Simulated Z-spectrum, r2, brain-cest')
+    // The fake brain is wm in the middle, gm around it, csf outside.
+    const box = (await map.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2 + 1, box.y + box.height / 2 + 1)
+    await expect.poll(() => plot.getAttribute('aria-label'), { timeout: 10_000 }).toMatch(/^Simulated Z-spectrum, r2, brain-cest, voxel 6,5,0 · wm 100%$/)
+    await shot('12-voxel-wm')
+    await page.mouse.move(box.x + box.width * 11.5 / 12, box.y + box.height / 2 + 1)
+    await expect.poll(() => plot.getAttribute('aria-label'), { timeout: 10_000 }).toMatch(/· csf 100%$/)
+    expect(await panel().locator('[data-pulseos-sim-voxel]').textContent()).toContain('csf 100%')
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height + 40)
+    await expect.poll(() => plot.getAttribute('aria-label')).toBe('Simulated Z-spectrum, r2, brain-cest')
+    await panel().getByRole('slider', { name: 'Slice' }).fill('3')
+    await expect.poll(() => map.getAttribute('aria-label')).toBe('Simulated Z map at 3.5 ppm, slice 4, r2, brain-cest')
     await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('tubes')
   }, 90_000)
 
   it('follows DSH switching to light mode', async () => {
     await page.emulateMedia({ colorScheme: 'light' })
     await expect.poll(() => panel().getAttribute('data-theme'), { timeout: 10_000 }).toBe('light')
-    await shot('12-light')
+    await shot('13-light')
   })
 })

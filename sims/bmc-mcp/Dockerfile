@@ -12,7 +12,10 @@ COPY README.md ./
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev
 
+# Bake the 3D BrainWeb phantom into the image: the container runs without network.
+RUN .venv/bin/bmc-mcp prepare-phantoms --phantoms /opt/phantoms && rm -rf /opt/phantoms/cache
+
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin sim
 USER 10001
-ENV BMC_OUT=/data HOME=/tmp MPLCONFIGDIR=/tmp PYTHONDONTWRITEBYTECODE=1
+ENV BMC_OUT=/data BMC_PHANTOMS=/opt/phantoms HOME=/tmp MPLCONFIGDIR=/tmp PYTHONDONTWRITEBYTECODE=1
 ENTRYPOINT ["/opt/bmc-mcp/.venv/bin/bmc-mcp", "serve"]

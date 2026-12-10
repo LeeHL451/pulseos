@@ -1,7 +1,7 @@
 /** Pixel mapping and signal envelopes of the Simulation page. */
 import { describe, expect, it } from 'vitest'
-import { linePeak, num, pixels, signalEnvelope, spectrumOf, spectrumTrace } from '../src/client/draw.ts'
-import { phantomChoices, shownRun, type PartArray, type SimSnapshot } from '../src/client/store.ts'
+import { busiestSlice, cestMap, linePeak, mtrAsym, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, voxelSpectrum, type TissueSpectra } from '../src/client/draw.ts'
+import { paramChoices, phantomChoices, shownRun, targetRev, type PartArray, type SimSnapshot } from '../src/client/store.ts'
 import type { SimPanelState } from '../src/routes.ts'
 
 const array = (values: [number, number][], rows: number, cols: number): PartArray => ({ rows, cols, data: new Float32Array(values.flat()) })
@@ -40,13 +40,15 @@ describe('signal', () => {
   })
 })
 
+const set = (id: string, phantoms: string[], implicit: boolean) => ({ id, phantoms, implicit }) as SimPanelState['paramSets'][number]
+
 const run = (id: string, rev: number, phantom = 'tubes') => ({ id, rev, phantom, engine: 'mrzero' }) as SimPanelState['runs'][number]
 
 describe('store helpers', () => {
   const state = {
     runs: [run('a', 1), run('b', 2, 'brainweb-axial')], lastFailure: null, jobs: [], revisions: [],
     engines: [{ id: 'mrzero', launcher: 'docker', status: 'stopped', error: null, info: null, phantoms: null, defaultPhantom: 'brainweb-axial' }],
-    defaults: { engine: 'mrzero', phantom: 'brainweb-axial' },
+    defaults: { engine: 'mrzero', phantom: 'brainweb-axial', params: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t' } }, paramSets: [],
   } as SimPanelState
 
   it('follows the latest run unless one is pinned', () => {
@@ -59,6 +61,19 @@ describe('store helpers', () => {
     expect(phantomChoices(state, 'mrzero').map(p => p.id)).toEqual(['brainweb-axial', 'tubes'])
     const listed = { ...state, engines: [{ ...state.engines[0]!, phantoms: [{ id: 'x', title: 'X' }, { id: 'broken', title: 'B' }] }] } as SimPanelState
     expect(phantomChoices(listed, 'mrzero')).toEqual([{ id: 'x', title: 'X' }])
+  })
+
+  it('simulates the revision the viewer shows, else the latest; an explicit pick wins', () => {
+    const withRevs = { ...state, revisions: [{ rev: 1, seq: 'gre2d', cause: '' }, { rev: 2, seq: 'gre2d', cause: '' }] } as SimPanelState
+    const snap = { state: withRevs, viewerRev: 1, pick: { rev: null } } as SimSnapshot
+    expect(targetRev(snap)).toBe(1)
+    expect(targetRev({ ...snap, viewerRev: null })).toBe(2)
+    expect(targetRev({ ...snap, pick: { ...snap.pick, rev: 2 } })).toBe(2)
+  })
+
+  it('offers sets for the phantom first, then single-entry sets, and none made for another phantom', () => {
+    const sets = { ...state, paramSets: [set('a', ['tubes'], false), set('e', [], true), set('b', ['brainweb-axial'], false), set('c', ['tubes'], false)] } as SimPanelState
+    expect(paramChoices(sets, 'tubes').map(s => s.id)).toEqual(['a', 'c', 'e'])
   })
 
   it('offers an engine\'s own default phantom before it has started', () => {
@@ -94,5 +109,46 @@ describe('spectrum', () => {
     expect(trace.value[0]).toBeLessThan(0)
     expect(trace.value[1]).toBeGreaterThan(0.1)
     expect(spectrumTrace(spectrumOf({ rows: 3, cols: 1, data: new Float32Array([1, 0.5, Number.NaN]) }), 'asym', { width: 10, height: 10 }).points).toEqual([])
+  })
+})
+
+describe('voxels of a 3D spectral run', () => {
+  // Offsets -1, 0, 1 ppm; tissue a is flat 0.9 with a dip at +1, tissue b is flat 0.5.
+  const spectrum = spectrumOf({ rows: 3, cols: 3, data: new Float32Array([-1, 0, 1, 0, 0, 0, 0, 0, 0]) })
+  // Maps [T=2, nz=2, ny=1, nx=2]: slice 0 is (a, a+b), slice 1 is (b, nothing).
+  const parts: TissueSpectra = {
+    tissues: { rows: 2, cols: 3, data: new Float32Array([0.9, 0.9, 0.7, 0.5, 0.5, 0.5]) },
+    maps: { rows: 2, cols: 2, shape: [2, 2, 1, 2], data: new Float32Array([1, 1, 0, 0, 0, 3, 1, 0]) },
+  }
+
+  it('mixes the tissue spectra by the voxel\'s weights', () => {
+    expect([...voxelSpectrum(spectrum, parts, [0, 0, 0])!.z]).toEqual([0.9, 0.9, 0.7].map(Math.fround))
+    const mixed = voxelSpectrum(spectrum, parts, [1, 0, 0])!
+    expect(mixed.z[2]).toBeCloseTo((0.7 + 3 * 0.5) / 4)
+    expect(mixed.asym[2]).toBeCloseTo(mixed.z[0]! - mixed.z[2]!)
+    expect(Number.isNaN(mixed.asym[0]!)).toBe(true)
+    expect(voxelSpectrum(spectrum, parts, [1, 0, 1])).toBeUndefined()
+  })
+
+  it('maps one slice at one offset, leaving empty voxels out', () => {
+    const map = cestMap(spectrum, parts, 0, 2, 'z')
+    expect(map.nx).toBe(2)
+    expect(map.values[0]).toBeCloseTo(0.7)
+    expect(map.values[1]).toBeCloseTo(0.55)
+    expect(Number.isNaN(cestMap(spectrum, parts, 1, 2, 'z').values[1]!)).toBe(true)
+    expect(cestMap(spectrum, parts, 0, 2, 'asym').values[0]).toBeCloseTo(0.2)
+  })
+
+  it('starts on the slice with the most weight in the chosen tissues', () => {
+    expect(busiestSlice(parts, [0])).toBe(0)
+    expect(busiestSlice(parts, [])).toBe(0)
+    expect(busiestSlice({ ...parts, maps: { ...parts.maps, data: new Float32Array([0, 0, 1, 0, 0, 0, 1, 0]) } }, [1])).toBe(1)
+  })
+
+  it('computes MTRasym where the mirrored offset was measured', () => {
+    const asym = mtrAsym(new Float32Array([-2, 0, 2, 3]), new Float32Array([0.8, 0.1, 0.7, 0.9]))
+    expect(asym[2]).toBeCloseTo(0.1)
+    expect(asym[1]).toBe(0)
+    expect(Number.isNaN(asym[3]!)).toBe(true)
   })
 })

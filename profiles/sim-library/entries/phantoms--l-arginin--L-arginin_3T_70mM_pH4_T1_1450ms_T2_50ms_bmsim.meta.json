@@ -1,0 +1,24 @@
+{
+  "id": "phantoms--l-arginin--L-arginin_3T_70mM_pH4_T1_1450ms_T2_50ms_bmsim",
+  "title": "L-arginin_3T_70mM_pH4_T1_1450ms_T2_50ms_bmsim (phantoms/l-arginin)",
+  "source": {
+    "kind": "upstream",
+    "repo": "kherz/pulseq-cest-library",
+    "commit": "a25c1dec8c51a9bd16127237785b1f725f9ab3e0",
+    "path": "sim-library/phantoms/l-arginin/L-arginin_3T_70mM_pH4_T1_1450ms_T2_50ms_bmsim.yaml",
+    "sha256": "eec0b887b5d63fb28add8049825369415eafda09105050045d9e116b58fd118d"
+  },
+  "references": [
+    {
+      "citation": "Source of the CEST pool parameters, called \"the van Zijl simulation\" in the YAML header",
+      "doi": "10.1016/j.neuroimage.2017.04.045"
+    }
+  ],
+  "appliesTo": {
+    "tissues": [
+      "l-arginine"
+    ],
+    "fieldStrengthT": 3
+  },
+  "notes": "Upstream pulseq-cest-library file sim-library/phantoms/l-arginin/L-arginin_3T_70mM_pH4_T1_1450ms_T2_50ms_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
+}

@@ -7,6 +7,9 @@
  * - `[[sim:r<rev>/<phantom>]]` chips in sent user messages, and a "Simulation" `@` source that
  *   inserts them (the page's "Reference in chat" uses the same codec).
  *
+ * A simulation runs the revision the Sequence viewer shows (the `pulseosSeqShown` service of
+ * `@pulseos/seq-viewer`, read only), unless the page's revision picker names another.
+ *
  * The page follows DSH's active theme (`ctx.theme`), like the sequence viewer.
  */
 import type { Context } from '@deepseek-ai/cordis'
@@ -19,6 +22,7 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { createElement } from 'react'
+import { SHOWN_SEQUENCE_SERVICE, type ShownSequenceChannel } from '@pulseos/seq-protocol'
 import { findSimReferences, formatSimReference, SIM_FAILED_RECORD, SIM_RUN_RECORD, type SimRunRecord } from '@pulseos/sim-protocol'
 import { SimChip } from './Chip.tsx'
 import { Panel, type PanelActions } from './Panel.tsx'
@@ -79,6 +83,12 @@ interface SessionInputLike {
  */
 export function apply(ctx: Context): void {
   const stores = new Map<string, SimStore>()
+  // Optional: the page works without the Sequence viewer and follows the latest revision then.
+  let viewer: ShownSequenceChannel | undefined
+  ctx.inject([SHOWN_SEQUENCE_SERVICE], (inner) => {
+    viewer = Reflect.get(inner, SHOWN_SEQUENCE_SERVICE) as ShownSequenceChannel
+    inner.effect(() => () => { viewer = undefined }, 'pulseos-sim: sequence viewer channel')
+  })
   const watched = new Map<string, () => void>()
   const scheme = followHostTheme(ctx)
   ctx.effect(() => () => {
@@ -91,7 +101,7 @@ export function apply(ctx: Context): void {
   const storeFor = (sessionId: string): SimStore => {
     let store = stores.get(sessionId)
     if (store === undefined) {
-      store = new SimStore(sessionId)
+      store = new SimStore(sessionId, () => viewer)
       stores.set(sessionId, store)
     }
     watch(sessionId, store)

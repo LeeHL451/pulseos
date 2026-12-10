@@ -3,14 +3,17 @@
 - ``tubes``: a numeric phantom generated in code: six vials with distinct T1/T2 in air.
 - ``brainweb-axial``: one axial slice of BrainWeb subject 04 at 3 T, prepared once by
   :func:`prepare_brainweb` (needs network) and stored as ``<phantom dir>/brainweb-axial.npz``.
+- ``brainweb-3d``: the whole head of BrainWeb subject 04 at 2 mm isotropic, prepared with the
+  slice and stored as ``<phantom dir>/brainweb-3d.npz``. A 2D sequence is simulated on one axial
+  slice of it (:func:`axial_slice`; by default the slice of ``brainweb-axial``).
 
-Both are 2D (one voxel in z). Maps use SI units: T1/T2/T2' in s, D in 1e-3 mm^2/s, B0 in Hz.
+``tubes`` and ``brainweb-axial`` are 2D (one voxel in z). Maps use SI units: T1/T2/T2' in s, D in 1e-3 mm^2/s, B0 in Hz.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -32,11 +35,14 @@ SLICE_THICKNESS = 0.003
 BRAINWEB_FILE = "brainweb-axial.npz"
 BRAINWEB_SUBJECT = 4
 BRAINWEB_SLICE = 220  # 0.5 mm voxels; z = 220 * 0.5 - 90.5 = 19.5 mm, through the lateral ventricles
+BRAINWEB_3D_FILE = "brainweb-3d.npz"
+#: Default slice of the 3D brain for 2D sequences: z of ``BRAINWEB_SLICE`` from the volume centre, in metres.
+BRAINWEB_3D_SLICE_Z = BRAINWEB_SLICE * 0.5e-3 - 0.181 / 2
 
 
 @dataclass(frozen=True)
 class PhantomMaps:
-    """Parameter maps of one phantom, shape (nx, ny, 1)."""
+    """Parameter maps of one phantom, shape (nx, ny, nz); B1 has a leading coil axis."""
 
     id: str
     title: str
@@ -99,8 +105,47 @@ def tubes() -> PhantomMaps:
     )
 
 
+def _maps_from_fractions(fractions: dict[str, np.ndarray], props: dict, density: dict) -> dict[str, np.ndarray]:
+    pd = sum(density[t] * fractions[t] for t in fractions)
+    weights = {t: density[t] * fractions[t] / np.maximum(pd, 1e-9) for t in fractions}
+    maps = {}
+    for key, prop in (("T1_map", "T1"), ("T2_map", "T2"), ("T2dash_map", "T2'"), ("D_map", "ADC")):
+        maps[key] = sum(weights[t] * props[t][prop] for t in fractions)
+    maps["PD_map"] = pd
+    return maps
+
+
+def prepare_brainweb_3d(directory: Path, cache: Path) -> Path:
+    """Store the whole BrainWeb subject 04 head at 2 mm isotropic (4x4x4 means of the 0.5 mm volume)."""
+    from MRzeroCore.phantom.brainweb import generate_B0_B1, load_tissue
+
+    config = json.loads((Path(__import__("MRzeroCore").__file__).parent / "phantom/brainweb/brainweb_data.json").read_text())
+    fractions = {}
+    for tissue, aliases in config["download-aliases"].items():
+        fraction = 0
+        for alias in aliases:
+            # RAS [x, y, z] = 362 x 434 x 362 at 0.5 mm; drop the odd edge voxels, then 4x4x4 means.
+            volume = load_tissue(BRAINWEB_SUBJECT, alias, cache)[1:361, 1:433, 1:361]
+            fraction = fraction + volume.reshape(90, 4, 108, 4, 90, 4).mean(axis=(1, 3, 5))
+        fractions[tissue] = np.clip(fraction, 0, 1)
+    maps = _maps_from_fractions(fractions, config["props"]["3"], config["density"])
+    # Pad x (180 mm) to the y extent (216 mm) so the in-plane FOV is square.
+    pad = ((9, 9), (0, 0), (0, 0))
+    out = {k: np.pad(v, pad).astype(np.float32) for k, v in maps.items()}
+    mask = out["PD_map"] > 1e-3
+    B0, B1 = generate_B0_B1(mask)
+    out["B0_map"] = B0.astype(np.float32)
+    out["B1_map"] = B1[None].astype(np.float32)
+    for t in fractions:
+        out[f"tissue_{t}"] = np.pad(fractions[t], pad).astype(np.float32)
+    out["FOV"] = np.array([0.216, 0.216, 0.180], np.float32)
+    path = directory / BRAINWEB_3D_FILE
+    np.savez_compressed(path, **out)
+    return path
+
+
 def prepare_brainweb(directory: Path, cache: Path | None = None) -> Path:
-    """Download BrainWeb subject 04 and store one 1 mm axial slice as an ``.npz`` phantom.
+    """Download BrainWeb subject 04 and store one 1 mm axial slice as an ``.npz`` phantom, and the 3D head.
 
     Raw segmentations come from the BrainWeb database (https://brainweb.bic.mni.mcgill.ca/);
     tissue properties and the download helper from MRzero-Core.
@@ -140,7 +185,47 @@ def prepare_brainweb(directory: Path, cache: Path | None = None) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / BRAINWEB_FILE
     np.savez_compressed(path, **out)
+    prepare_brainweb_3d(directory, cache)
     return path
+
+
+def brainweb_3d(directory: Path) -> PhantomMaps | None:
+    """The prepared 3D BrainWeb head, or None when it has not been prepared."""
+    path = directory / BRAINWEB_3D_FILE
+    if not path.exists():
+        return None
+    with np.load(path) as data:
+        return PhantomMaps(
+            id="brainweb-3d",
+            title="BrainWeb brain, 3D",
+            description="BrainWeb subject 04, whole head at 2 mm isotropic, 3 T tissue values, synthetic B0/B1 maps. "
+                        "2D sequences are simulated on one axial slice (setting slice, in mm from the centre; default +19.5 mm, through the lateral ventricles).",
+            fov=tuple(float(v) for v in data["FOV"]),  # type: ignore[arg-type]
+            PD=data["PD_map"], T1=data["T1_map"], T2=data["T2_map"], T2dash=data["T2dash_map"], D=data["D_map"],
+            B0=data["B0_map"], B1=data["B1_map"],
+            tissues={k.removeprefix("tissue_"): data[k] for k in data.files if k.startswith("tissue_")},
+        )
+
+
+def axial_slice(phantom: PhantomMaps, z: float | None = None) -> PhantomMaps:
+    """One axial slice of a 3D phantom, as a 2D phantom of the slice's thickness.
+
+    ``z`` is in metres from the volume centre; default :data:`BRAINWEB_3D_SLICE_Z`.
+    """
+    nz = phantom.PD.shape[2]
+    if nz == 1:
+        return phantom
+    dz = phantom.fov[2] / nz
+    z = BRAINWEB_3D_SLICE_Z if z is None else z
+    k = int(np.floor(z / dz + nz / 2))
+    if not 0 <= k < nz:
+        raise ValueError(f"slice z = {z * 1e3:g} mm is outside the phantom (+/- {phantom.fov[2] * 500:g} mm)")
+    cut = lambda a: np.ascontiguousarray(a[..., k:k + 1])  # noqa: E731
+    return replace(
+        phantom, fov=(phantom.fov[0], phantom.fov[1], dz),
+        PD=cut(phantom.PD), T1=cut(phantom.T1), T2=cut(phantom.T2), T2dash=cut(phantom.T2dash), D=cut(phantom.D),
+        B0=cut(phantom.B0), B1=cut(phantom.B1), tissues={n: cut(m) for n, m in phantom.tissues.items()},
+    )
 
 
 def brainweb(directory: Path) -> PhantomMaps | None:
@@ -171,15 +256,17 @@ class PhantomLibrary:
 
     def all(self) -> list[PhantomMaps]:
         found = [self.get("tubes")]
-        bw = self.get("brainweb-axial", missing_ok=True)
-        if bw is not None:
-            found.insert(0, bw)
+        for phantom_id in ("brainweb-axial", "brainweb-3d"):
+            maps = self.get(phantom_id, missing_ok=True)
+            if maps is not None:
+                found.insert(0, maps)
         return found
 
     def get(self, phantom_id: str, missing_ok: bool = False) -> PhantomMaps | None:
         if phantom_id in self._cache:
             return self._cache[phantom_id]
-        maps = tubes() if phantom_id == "tubes" else brainweb(self.directory) if phantom_id == "brainweb-axial" else None
+        loaders = {"tubes": lambda: tubes(), "brainweb-axial": lambda: brainweb(self.directory), "brainweb-3d": lambda: brainweb_3d(self.directory)}
+        maps = loaders[phantom_id]() if phantom_id in loaders else None
         if maps is None:
             if missing_ok:
                 return None
