@@ -121,6 +121,9 @@ importers:
       '@pulseos/seq-service':
         specifier: workspace:*
         version: link:../../seq/service
+      '@pulseos/sim-library':
+        specifier: workspace:*
+        version: link:../library
       '@pulseos/sim-protocol':
         specifier: workspace:*
         version: link:../protocol

@@ -13,6 +13,7 @@
   "dependencies": {
     "@pulseos/seq-protocol": "workspace:*",
     "@pulseos/seq-service": "workspace:*",
+    "@pulseos/sim-library": "workspace:*",
     "@pulseos/sim-protocol": "workspace:*",
     "@pulseos/sim-service": "workspace:*"
   },
