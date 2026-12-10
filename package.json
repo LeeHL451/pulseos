@@ -14,6 +14,7 @@
     "test": "vitest run",
     "test:python": "uv run --project python pytest python/tests",
     "test:sim": "uv run --project sims/mrzero-mcp pytest sims/mrzero-mcp/tests",
+    "test:sim:bmc": "uv run --project sims/bmc-mcp pytest sims/bmc-mcp/tests",
     "smoke:boot": "node scripts/smoke-boot.mjs",
     "sim-library:sync": "node scripts/sim-library-sync.mjs",
     "dsh": "node scripts/dsh.mjs",

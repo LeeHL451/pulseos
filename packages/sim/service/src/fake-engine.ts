@@ -5,6 +5,10 @@
  * sets differ), and computes k-space by DFT. It reports the T1, T2 and PD it read from each tissue's
  * `water_pool`. It reports progress once per ADC line and honours cancellation between lines.
  *
+ * Phantom `voxel` is a stand-in for a spectral engine: it needs a parameter set (`params`)
+ * and returns an analytic Z-spectrum (a water dip and an amide dip whose depth depends on the
+ * parameter set) over the sequence's `offsets_ppm`, or over -4 to 4 ppm when it defines none.
+ *
  * Run: `node fake-engine.ts --out <dir> [--delay-ms N]`. Test hooks: phantom `broken` fails with
  * an engine error; a `.seq` text without `[ADC]` fails as invalid input.
  * @module @pulseos/sim-service/fake-engine
@@ -29,7 +33,16 @@ const PHANTOMS = [
   { id: 'tubes', title: 'Fake vials', description: 'Six analytic vials (fake engine).', dims: [64, 64, 1], fov: [0.2, 0.2, 0.003], tissues: ['fat-like', 'wm-like', 'gm-like', 'long-T2', 'short-T2', 'csf-like'], hash: 'sha256:fake-tubes-1' },
   { id: 'brainweb-axial', title: 'Fake brain', description: 'Stand-in for the BrainWeb slice (fake engine).', dims: [64, 64, 1], fov: [0.2, 0.2, 0.003], tissues: ['gm', 'wm', 'csf', 'vessels', 'fat'], hash: 'sha256:fake-brain-1' },
   { id: 'broken', title: 'Broken', description: 'Always fails (test hook).', dims: [1, 1, 1], fov: [0.2, 0.2, 0.003], tissues: [], hash: 'sha256:fake-broken-1' },
+  { id: 'voxel', title: 'Fake voxel', description: 'One voxel with an analytic Z-spectrum (fake engine).', dims: [1, 1, 1], fov: [0, 0, 0], tissues: [], hash: 'sha256:fake-voxel-1' },
 ]
+
+const lorentzian = (ppm: number, centre: number, width: number) => 1 / (1 + ((ppm - centre) / (width / 2)) ** 2)
+
+/** Offsets of the fake Z-spectrum: the sequence's `offsets_ppm` definition, else -4 to 4 ppm in 0.5 ppm steps. */
+function spectrumOffsets(seqText: string): number[] {
+  const match = /^offsets_ppm\s+(.+)$/m.exec(seqText)
+  return match === null ? Array.from({ length: 17 }, (_, i) => -4 + i / 2) : match[1]!.trim().split(/\s+/).map(Number)
+}
 
 /** ADC count and samples per ADC from the Pulseq text. */
 function adcLayout(seqText: string): { count: number; samples: number } | undefined {
@@ -86,6 +99,49 @@ function createServer(): McpServer {
     if (!PHANTOMS.some(p => p.id === args.phantom)) return text(`unknown phantom "${args.phantom}"`, true)
     const layout = adcLayout(args.seqText)
     if (layout === undefined) return text('the sequence has no [ADC] section', true)
+    if (args.phantom === 'voxel') {
+      if (args.params === undefined) return text('the fake engine needs a parameter set for the voxel phantom', true)
+      const offsets = spectrumOffsets(args.seqText)
+      const amide = 0.02 + 0.08 * hashUnit(args.params.hash)
+      const zOf = (ppm: number) => 1 - 0.95 * lorentzian(ppm, 0, 2.4) - amide * lorentzian(ppm, 3.5, 1)
+      const n = offsets.length
+      const spectrum = new Float32Array(3 * n)
+      for (const [i, ppm] of offsets.entries()) {
+        if (ctx.mcpReq.signal.aborted) return text('cancelled', true)
+        spectrum[i] = ppm
+        spectrum[n + i] = zOf(ppm)
+        spectrum[2 * n + i] = ppm >= 0 && offsets.includes(-ppm) ? zOf(-ppm) - zOf(ppm) : Number.NaN
+        // oxlint-disable-next-line no-underscore-dangle -- `_meta` is the MCP wire name.
+        const progressToken = ctx.mcpReq._meta?.progressToken
+        if (progressToken !== undefined) await ctx.mcpReq.notify({ method: 'notifications/progress', params: { progressToken, progress: i + 1, total: n, message: `offset ${i + 1}/${n}` } })
+        if (DELAY_MS > 0) {
+          try {
+            await sleep(DELAY_MS, ctx.mcpReq.signal)
+          } catch {
+            return text('cancelled', true)
+          }
+        }
+      }
+      const point = (ppm: number) => ({ ppm, z: zOf(ppm), mtrAsym: ppm >= 0 && offsets.includes(-ppm) ? zOf(-ppm) - zOf(ppm) : null })
+      const lowest = offsets.reduce((best, ppm) => (zOf(ppm) < zOf(best) ? ppm : best))
+      const reply = {
+        resultKey: args.resultKey, kind: 'spectrum', parts: { spectrum: { file: 'spectrum.f32', shape: [3, n], dtype: 'float32' } },
+        spectrum: {
+          points: n, offsetRange: [Math.min(...offsets), Math.max(...offsets)], m0: null, m0Scans: 0, min: { ppm: lowest, z: zOf(lowest) },
+          markers: [{ name: 'APT', target: 3.5 }, { name: 'NOE', target: -3.5 }].filter(m => offsets.includes(m.target)).map(m => ({ name: m.name, ...point(m.target) })),
+          mtrAsymPeak: offsets.includes(3.5) && offsets.includes(-3.5) ? { ppm: 3.5, mtrAsym: zOf(-3.5) - zOf(3.5) } : null,
+          pools: ['water', 'amide'], b0: 3,
+        },
+        timing: { simulateMs: n * DELAY_MS }, warnings: [], device: 'cpu', phantomHash: 'sha256:fake-voxel-1',
+      }
+      const target = join(OUT, args.resultKey)
+      const staging = `${target}.${process.pid}.tmp`
+      await mkdir(staging, { recursive: true })
+      await writeFile(join(staging, 'spectrum.f32'), spectrum)
+      await writeFile(join(staging, 'meta.json'), JSON.stringify({ protocol: 'pulseos.sim/1', ...reply }))
+      await rename(staging, target).catch(() => undefined)
+      return { ...text(JSON.stringify({ resultKey: args.resultKey })), structuredContent: reply }
+    }
     const ny = layout.count
     const nx = layout.samples
     // oxlint-disable-next-line no-underscore-dangle -- `_meta` is the MCP wire name.

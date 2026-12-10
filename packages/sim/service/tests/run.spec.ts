@@ -93,6 +93,7 @@ describe('parameter set of a run', () => {
     expect(other.params?.set).toBe('brainweb-3t-gm')
     expect(other.resultKey).not.toBe(first.resultKey)
     expect(other.cached).toBe(false)
+    if (other.kind === 'spectrum' || first.kind === 'spectrum') throw new Error('expected image runs')
     expect(other.stats.tissueMeans).not.toEqual(first.stats.tissueMeans)
     expect(Object.values(other.params!.entries)).toEqual(Array(5).fill('brainweb-3t-gm'))
   })
@@ -133,7 +134,7 @@ describe('failures name their cause', () => {
   it('a sequence other than gre2d reaches the engine under its own name', async () => {
     const tse = await succeeded({ rev: 2, phantom: 'tubes' })
     expect(tse).toMatchObject({ rev: 2, seq: 'tse-multi-echo' })
-    expect(tse.grid.nx).toBe(16)
+    expect(tse.kind === 'spectrum' ? undefined : tse.grid.nx).toBe(16)
   })
 
   it('an engine that rejects the sequence is reported with the revision, the sequence name, the engine and its reason', async () => {

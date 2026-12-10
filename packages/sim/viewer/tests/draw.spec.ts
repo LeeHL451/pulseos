@@ -1,10 +1,10 @@
 /** Pixel mapping and signal envelopes of the Simulation page. */
 import { describe, expect, it } from 'vitest'
-import { linePeak, num, pixels, signalEnvelope } from '../src/client/draw.ts'
-import { paramChoices, phantomChoices, shownRun, targetRev, type ComplexArray, type SimSnapshot } from '../src/client/store.ts'
+import { linePeak, num, pixels, signalEnvelope, spectrumOf, spectrumTrace } from '../src/client/draw.ts'
+import { paramChoices, phantomChoices, shownRun, targetRev, type PartArray, type SimSnapshot } from '../src/client/store.ts'
 import type { SimPanelState } from '../src/routes.ts'
 
-const array = (values: [number, number][], rows: number, cols: number): ComplexArray => ({ rows, cols, data: new Float32Array(values.flat()) })
+const array = (values: [number, number][], rows: number, cols: number): PartArray => ({ rows, cols, data: new Float32Array(values.flat()) })
 
 describe('pixels', () => {
   const a = array([[0, 0], [3, 4], [0, 2], [-1, 0]], 2, 2)
@@ -47,7 +47,7 @@ const run = (id: string, rev: number, phantom = 'tubes') => ({ id, rev, phantom,
 describe('store helpers', () => {
   const state = {
     runs: [run('a', 1), run('b', 2, 'brainweb-axial')], lastFailure: null, jobs: [], revisions: [],
-    engines: [{ id: 'mrzero', launcher: 'docker', status: 'stopped', error: null, info: null, phantoms: null }],
+    engines: [{ id: 'mrzero', launcher: 'docker', status: 'stopped', error: null, info: null, phantoms: null, defaultPhantom: 'brainweb-axial' }],
     defaults: { engine: 'mrzero', phantom: 'brainweb-axial', params: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t' } }, paramSets: [],
   } as SimPanelState
 
@@ -74,5 +74,40 @@ describe('store helpers', () => {
   it('offers sets for the phantom first, then single-entry sets, and none made for another phantom', () => {
     const sets = { ...state, paramSets: [set('a', ['tubes'], false), set('e', [], true), set('b', ['brainweb-axial'], false), set('c', ['tubes'], false)] } as SimPanelState
     expect(paramChoices(sets, 'tubes').map(s => s.id)).toEqual(['a', 'c', 'e'])
+  })
+
+  it('offers an engine\'s own default phantom before it has started', () => {
+    const withBmc = { ...state, engines: [...state.engines, { ...state.engines[0]!, id: 'bmc', defaultPhantom: 'voxel' }] } as SimPanelState
+    expect(phantomChoices(withBmc, 'bmc').map(p => p.id)).toEqual(['voxel'])
+  })
+})
+
+describe('spectrum', () => {
+  // Acquisition order is not offset order; MTRasym is undefined (NaN) at the negative offsets.
+  const stored: PartArray = { rows: 3, cols: 4, data: new Float32Array([0, -2, 2, 4, 0.1, 0.5, 0.4, 0.8, 0, Number.NaN, 0.1, Number.NaN]) }
+  const spectrum = spectrumOf(stored)
+
+  it('splits the stored part into offsets, Z and MTRasym', () => {
+    expect([...spectrum.offsets]).toEqual([0, -2, 2, 4])
+    expect(spectrum.z[3]).toBeCloseTo(0.8)
+    expect(() => spectrumOf({ rows: 2, cols: 4, data: new Float32Array(8) })).toThrow('3 rows')
+  })
+
+  it('lays Z out from the highest offset on the left, scaled from 0 to 1', () => {
+    const trace = spectrumTrace(spectrum, 'z', { width: 600, height: 100 })
+    expect(trace.points.map(p => p.ppm)).toEqual([4, 2, 0, -2])
+    expect(trace.points.map(p => p.x)).toEqual([0, 200, 400, 600])
+    expect(trace.points.map(p => Math.round(p.y))).toEqual([20, 60, 90, 50])
+    expect(trace.ppm).toEqual([-2, 4])
+    expect(trace.value).toEqual([0, 1])
+    expect(trace.points[0]!.index).toBe(3)
+  })
+
+  it('leaves undefined MTRasym points out and scales to their own range', () => {
+    const trace = spectrumTrace(spectrum, 'asym', { width: 100, height: 100 })
+    expect(trace.points.map(p => p.ppm)).toEqual([2, 0])
+    expect(trace.value[0]).toBeLessThan(0)
+    expect(trace.value[1]).toBeGreaterThan(0.1)
+    expect(spectrumTrace(spectrumOf({ rows: 3, cols: 1, data: new Float32Array([1, 0.5, Number.NaN]) }), 'asym', { width: 10, height: 10 }).points).toEqual([])
   })
 })

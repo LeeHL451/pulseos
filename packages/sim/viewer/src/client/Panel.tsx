@@ -1,9 +1,9 @@
 /** The Simulation page body. */
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { SimRunRecord } from '@pulseos/sim-protocol'
+import type { ImageRunRecord, SimRunRecord, SpectrumRunRecord } from '@pulseos/sim-protocol'
 import type { SimPanelState } from '../routes.ts'
-import { DARK, LIGHT, linePeak, num, pixels, signalEnvelope, type Palette, type PixelMode } from './draw.ts'
-import { defaultParams, paramChoices, phantomChoices, shownRun, targetRev, type ComplexArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
+import { DARK, LIGHT, linePeak, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, type Palette, type PixelMode, type SpectrumCurve } from './draw.ts'
+import { defaultParams, paramChoices, phantomChoices, shownRun, targetRev, type PartArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
 import type { SchemeSource } from './theme.ts'
 import styles from './panel.module.css'
 
@@ -20,7 +20,8 @@ export interface PanelProps {
   scheme: SchemeSource
 }
 
-const VIEWS: [SimView, string][] = [['image', 'Image'], ['kspace', 'k-space'], ['signal', 'Signal']]
+const IMAGE_VIEWS: [SimView, string][] = [['image', 'Image'], ['kspace', 'k-space'], ['signal', 'Signal']]
+const SPECTRUM_VIEWS: [SimView, string][] = [['zspec', 'Z-spectrum'], ['asym', 'MTRasym']]
 
 function useSize<T extends HTMLElement>(): [React.RefObject<T>, { width: number; height: number }] {
   const ref = useRef<T>(null)
@@ -101,7 +102,7 @@ export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
           <span className={styles.spinner} aria-hidden="true" />
           <span>
             {job.state === 'queued' ? 'Queued' : engine?.status === 'starting' && job.progress === null ? `Starting ${job.engine}` : 'Simulating'} r{job.rev} · {job.phantom}
-            {job.progress !== null && job.progress.total !== null ? ` · ${job.progress.done}/${job.progress.total} repetitions` : ''}
+            {job.progress !== null && job.progress.total !== null ? ` · ${job.progress.message ?? `${job.progress.done}/${job.progress.total}`}` : ''}
             {state!.jobs.length > 1 ? ` (+${state!.jobs.length - 1} queued)` : ''}
           </span>
           <span className={styles.bar}><span style={{ width: `${job.progress?.total ? Math.round(100 * job.progress.done / job.progress.total) : 0}%` }} /></span>
@@ -140,10 +141,10 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
   const latest = state.revisions.at(-1)
   const engineId = snap.pick.engine ?? state.defaults.engine
   const phantoms = phantomChoices(state, engineId)
-  const phantom = snap.pick.phantom ?? state.defaults.phantom
+  const engine = state.engines.find(e => e.id === engineId)
+  const phantom = snap.pick.phantom ?? engine?.defaultPhantom ?? state.defaults.phantom
   const sets = paramChoices(state, phantom)
   const params = snap.pick.params ?? defaultParams(state, phantom) ?? ''
-  const engine = state.engines.find(e => e.id === engineId)
   const dot = engine?.status === 'ready' ? styles.ok : engine?.status === 'unavailable' ? styles.bad : engine?.status === 'starting' ? styles.chg : styles.faintDot
   return (
     <div className={styles.toolbar} role="toolbar" aria-label="Simulation toolbar">
@@ -200,13 +201,14 @@ function EmptyState({ snap, store, running }: { snap: SimSnapshot; store: SimSto
     )
   }
   const latest = state.revisions.at(-1)!
+  const engine = state.engines.find(e => e.id === (snap.pick.engine ?? state.defaults.engine))
   return (
     <div className={styles.empty} data-pulseos-sim-empty="no-run">
       <div className={styles.emptyTitle}>{running ? 'Simulating…' : 'No simulation yet'}</div>
-      <div className={styles.muted}>Simulate the sequence on a digital phantom to see the image, k-space and ADC signal. Ask in chat, or:</div>
+      <div className={styles.muted}>Simulate the sequence on a digital phantom to see the image, k-space and ADC signal, or a CEST sequence on the bmc engine to see its Z-spectrum. Ask in chat, or:</div>
       {!running && (
         <button type="button" className={styles.primary} onClick={() => { void store.simulate() }}>
-          Simulate r{targetRev(snap) ?? latest.rev} on {snap.pick.phantom ?? state.defaults.phantom}
+          Simulate r{targetRev(snap) ?? latest.rev} on {snap.pick.phantom ?? engine?.defaultPhantom ?? state.defaults.phantom}
         </button>
       )}
     </div>
@@ -215,9 +217,9 @@ function EmptyState({ snap, store, running }: { snap: SimSnapshot; store: SimSto
 
 function Result({ run, state, snap, store, actions, palette }: { run: SimRunRecord; state: SimPanelState; snap: SimSnapshot; store: SimStore; actions: PanelActions; palette: Palette }) {
   const [referenced, setReferenced] = useState<string | null>(null)
-  const tissues = Object.entries(run.stats.tissueMeans).toSorted(([, a], [, b]) => b - a)
-  const top = tissues[0]?.[1] ?? 1
-  const timing = run.timing
+  // The view tabs follow the kind of the shown run; a view of the other kind falls back to the first tab.
+  const views = run.kind === 'spectrum' ? SPECTRUM_VIEWS : IMAGE_VIEWS
+  const view = views.some(([id]) => id === snap.view) ? snap.view : views[0]![0]
   return (
     <div className={styles.result}>
       <div className={styles.toolbar} role="toolbar" aria-label="Result toolbar">
@@ -229,11 +231,11 @@ function Result({ run, state, snap, store, actions, palette }: { run: SimRunReco
           </select>
         </label>
         <span className={styles.segmented} role="tablist" aria-label="View">
-          {VIEWS.map(([view, label]) => (
-            <button key={view} type="button" role="tab" aria-selected={snap.view === view} className={snap.view === view ? styles.on : ''} onClick={() => { store.setView(view) }}>{label}</button>
+          {views.map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={view === id} className={view === id ? styles.on : ''} onClick={() => { store.setView(id) }}>{label}</button>
           ))}
         </span>
-        {snap.view === 'image' && (
+        {view === 'image' && (
           <span className={styles.segmented} aria-label="Image component">
             <button type="button" aria-pressed={!snap.phase} className={snap.phase ? '' : styles.on} onClick={() => { if (snap.phase) store.togglePhase() }}>|M|</button>
             <button type="button" aria-pressed={snap.phase} className={snap.phase ? styles.on : ''} onClick={() => { if (!snap.phase) store.togglePhase() }}>∠</button>
@@ -245,9 +247,32 @@ function Result({ run, state, snap, store, actions, palette }: { run: SimRunReco
           {referenced === run.id ? 'Referenced ✓' : 'Reference in chat'}
         </button>
       </div>
-      {snap.view === 'signal'
+      {run.kind === 'spectrum'
+        ? <SpectrumBody run={run} store={store} palette={palette} curve={view === 'asym' ? 'asym' : 'z'} />
+        : <ImageBody run={run} store={store} palette={palette} view={view} phase={snap.phase} />}
+      <div className={styles.footer}>
+        <span title={run.params === undefined ? undefined : `${Object.entries(run.params.entries).map(([tissue, entry]) => `${tissue}: ${entry}`).join('\n')}`}>
+          {run.params === undefined ? 'parameters not recorded' : `params ${run.params.set}${run.params.inline ? ' (inline)' : ''}`}
+        </span>
+        <span>{run.engine} {run.engineVersion} · {run.device}</span>
+        <span>{run.cached ? 'from cache' : timingText(run.timing)}</span>
+        {run.kind === 'spectrum'
+          ? <span>{run.spectrum.points} offsets · {num(run.spectrum.offsetRange[0])} to {num(run.spectrum.offsetRange[1])} ppm · {num(run.spectrum.b0)} T</span>
+          : <span>{run.grid.nx}×{run.grid.ny} · FOV {num(run.grid.fov[0] * 1e3)} mm · {run.stats.repetitions} TRs</span>}
+        {run.warnings.map(w => <span key={w} className={styles.chg}>⚠ {w}</span>)}
+      </div>
+    </div>
+  )
+}
+
+function ImageBody({ run, store, palette, view, phase }: { run: ImageRunRecord; store: SimStore; palette: Palette; view: SimView; phase: boolean }) {
+  const tissues = Object.entries(run.stats.tissueMeans).toSorted(([, a], [, b]) => b - a)
+  const top = tissues[0]?.[1] ?? 1
+  return (
+    <>
+      {view === 'signal'
         ? <SignalView run={run} store={store} palette={palette} />
-        : <ImageView run={run} store={store} palette={palette} mode={snap.view === 'kspace' ? 'log' : snap.phase ? 'phase' : 'magnitude'} />}
+        : <ImageView run={run} store={store} palette={palette} mode={view === 'kspace' ? 'log' : phase ? 'phase' : 'magnitude'} />}
       {tissues.length > 0 && (
         <table className={styles.tissues} aria-label="Mean signal per tissue">
           <tbody>
@@ -262,20 +287,144 @@ function Result({ run, state, snap, store, actions, palette }: { run: SimRunReco
           </tbody>
         </table>
       )}
-      <div className={styles.footer}>
-        <span title={run.params === undefined ? undefined : `${Object.entries(run.params.entries).map(([tissue, entry]) => `${tissue}: ${entry}`).join('\n')}`}>
-          {run.params === undefined ? 'parameters not recorded' : `params ${run.params.set}`}
-        </span>
-        <span>{run.engine} {run.engineVersion} · {run.device}</span>
-        <span>{run.cached ? 'from cache' : timingText(timing)}</span>
-        <span>{run.grid.nx}×{run.grid.ny} · FOV {num(run.grid.fov[0] * 1e3)} mm · {run.stats.repetitions} TRs</span>
-        {run.warnings.map(w => <span key={w} className={styles.chg}>⚠ {w}</span>)}
-      </div>
+    </>
+  )
+}
+
+const asPercent = (value: number) => `${num(value * 100)}%`
+
+function SpectrumBody({ run, store, palette, curve }: { run: SpectrumRunRecord; store: SimStore; palette: Palette; curve: SpectrumCurve }) {
+  const { min, markers } = run.spectrum
+  return (
+    <>
+      <SpectrumView run={run} store={store} palette={palette} curve={curve} />
+      <table className={styles.tissues} aria-label="Z-spectrum points">
+        <tbody>
+          <tr>
+            <th scope="row">minimum</th>
+            <td className={styles.mono}>{num(min.ppm)} ppm</td>
+            <td className={styles.mono}>Z {num(min.z)}</td>
+            <td />
+          </tr>
+          {markers.map(m => (
+            <tr key={m.name}>
+              <th scope="row">{m.name}</th>
+              <td className={styles.mono}>{num(m.ppm)} ppm</td>
+              <td className={styles.mono}>Z {num(m.z)}</td>
+              <td className={`${styles.mono} ${styles.muted}`}>{m.mtrAsym === null ? '' : `MTRasym ${asPercent(m.mtrAsym)}`}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  )
+}
+
+const PLOT = { left: 44, right: 16, top: 10, bottom: 30 }
+
+function SpectrumView({ run, store, palette, curve }: { run: SpectrumRunRecord; store: SimStore; palette: Palette; curve: SpectrumCurve }) {
+  useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
+  const array = store.loadedPart(run.resultKey, 'spectrum')
+  const [box, size] = useSize<HTMLDivElement>()
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const width = Math.max(0, Math.floor(size.width))
+  const height = Math.max(0, Math.floor(size.height))
+  const plot = { width: Math.max(1, width - PLOT.left - PLOT.right), height: Math.max(1, height - PLOT.top - PLOT.bottom) }
+  const spectrum = array === undefined ? undefined : spectrumOf(array)
+  const trace = spectrum === undefined ? undefined : spectrumTrace(spectrum, curve, plot)
+  const markers = run.spectrum.markers
+  useEffect(() => {
+    const element = canvas.current
+    if (element === null || width === 0 || height === 0) return
+    const g = prepareCanvas(element, width, height)
+    if (g === null) return
+    g.fillStyle = palette.bg
+    g.fillRect(0, 0, width, height)
+    if (trace === undefined || trace.points.length === 0) return
+    const [lowPpm, highPpm] = trace.ppm
+    const [low, high] = trace.value
+    const xOf = (ppm: number) => PLOT.left + (highPpm === lowPpm ? plot.width / 2 : (highPpm - ppm) / (highPpm - lowPpm) * plot.width)
+    const yOf = (value: number) => PLOT.top + plot.height - (value - low) / (high - low) * plot.height
+    g.font = '11px ui-monospace, monospace'
+    g.lineWidth = 1
+    // Horizontal grid with value labels; the zero line of MTRasym is drawn stronger.
+    for (let i = 0; i <= 4; i++) {
+      const value = low + (high - low) * i / 4
+      g.strokeStyle = palette.line
+      g.beginPath()
+      g.moveTo(PLOT.left, yOf(value))
+      g.lineTo(PLOT.left + plot.width, yOf(value))
+      g.stroke()
+      g.fillStyle = palette.muted
+      g.textAlign = 'right'
+      g.fillText(curve === 'z' ? num(value) : asPercent(value), PLOT.left - 6, yOf(value) + 4)
+    }
+    if (curve === 'asym') {
+      g.strokeStyle = palette.muted
+      g.beginPath()
+      g.moveTo(PLOT.left, yOf(0))
+      g.lineTo(PLOT.left + plot.width, yOf(0))
+      g.stroke()
+    }
+    // Offset ticks at whole ppm (thinned to fit), highest offset on the left.
+    const step = Math.max(1, Math.ceil((highPpm - lowPpm) / Math.max(1, Math.floor(plot.width / 48))))
+    g.textAlign = 'center'
+    g.fillStyle = palette.muted
+    for (let ppm = Math.ceil(lowPpm / step) * step; ppm <= highPpm; ppm += step) g.fillText(String(ppm), xOf(ppm), PLOT.top + plot.height + 14)
+    g.fillText('offset [ppm]', PLOT.left + plot.width / 2, height - 3)
+    // Named points.
+    g.setLineDash([3, 3])
+    for (const marker of markers) {
+      if (marker.ppm < lowPpm || marker.ppm > highPpm) continue
+      g.strokeStyle = palette.centre
+      g.beginPath()
+      g.moveTo(xOf(marker.ppm), PLOT.top)
+      g.lineTo(xOf(marker.ppm), PLOT.top + plot.height)
+      g.stroke()
+      g.fillStyle = palette.centre
+      g.fillText(marker.name, Math.min(Math.max(xOf(marker.ppm), PLOT.left + 14), PLOT.left + plot.width - 14), PLOT.top + 10)
+    }
+    g.setLineDash([])
+    g.strokeStyle = palette.accent
+    g.fillStyle = palette.accent
+    g.lineWidth = 1.5
+    g.beginPath()
+    trace.points.forEach((p, i) => { if (i === 0) g.moveTo(PLOT.left + p.x, PLOT.top + p.y); else g.lineTo(PLOT.left + p.x, PLOT.top + p.y) })
+    g.stroke()
+    for (const p of trace.points) {
+      g.beginPath()
+      g.arc(PLOT.left + p.x, PLOT.top + p.y, p.index === hover ? 4 : 2, 0, 2 * Math.PI)
+      g.fill()
+    }
+  }, [trace, width, height, plot.width, plot.height, palette, hover, curve, markers])
+  const hovered = hover === null || trace === undefined ? undefined : trace.points.find(p => p.index === hover)
+  const what = curve === 'z' ? 'Z-spectrum' : 'MTRasym'
+  return (
+    <div className={styles.canvasBox} ref={box}>
+      <canvas
+        ref={canvas} role="img" aria-label={`Simulated ${what}, r${run.rev}, ${run.phantom}`} data-loaded={array === undefined ? 'false' : 'true'}
+        onMouseMove={(e) => {
+          if (trace === undefined || trace.points.length === 0) return
+          const x = e.clientX - e.currentTarget.getBoundingClientRect().left - PLOT.left
+          setHover(trace.points.reduce((best, p) => (Math.abs(p.x - x) < Math.abs(best.x - x) ? p : best)).index)
+        }}
+        onMouseLeave={() => { setHover(null) }}
+      />
+      {hovered !== undefined && spectrum !== undefined && (
+        <div className={styles.tooltip} style={{ left: Math.min(PLOT.left + hovered.x + 12, Math.max(0, width - 200)), top: 10 }} data-pulseos-sim-offset={num(hovered.ppm)}>
+          <div className={styles.mono}>{num(hovered.ppm)} ppm</div>
+          <div className={styles.muted}>
+            Z {num(spectrum.z[hovered.index]!)}{Number.isNaN(spectrum.asym[hovered.index]!) ? '' : ` · MTRasym ${asPercent(spectrum.asym[hovered.index]!)}`}
+          </div>
+        </div>
+      )}
+      {array === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}
     </div>
   )
 }
 
-function ImageView({ run, store, palette, mode }: { run: SimRunRecord; store: SimStore; palette: Palette; mode: PixelMode }) {
+function ImageView({ run, store, palette, mode }: { run: ImageRunRecord; store: SimStore; palette: Palette; mode: PixelMode }) {
   useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
   const part = mode === 'log' ? 'kspace' : 'image'
   const array = store.loadedPart(run.resultKey, part)
@@ -306,7 +455,7 @@ function ImageView({ run, store, palette, mode }: { run: SimRunRecord; store: Si
   )
 }
 
-function SignalView({ run, store, palette }: { run: SimRunRecord; store: SimStore; palette: Palette }) {
+function SignalView({ run, store, palette }: { run: ImageRunRecord; store: SimStore; palette: Palette }) {
   useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
   const signal = store.loadedPart(run.resultKey, 'signal')
   const ids = store.adcIds(run.rev)
@@ -364,7 +513,7 @@ function SignalView({ run, store, palette }: { run: SimRunRecord; store: SimStor
       {signal !== undefined && line !== null && (
         <div className={styles.tooltip} style={{ left: Math.min(hover!.x + 12, Math.max(0, width - 270)), top: 10 }} data-pulseos-sim-adc={ids?.[line] ?? `adc ${line}`}>
           <div className={styles.mono}>{ids?.[line] ?? `ADC ${line}`}</div>
-          <div className={styles.muted}>ADC {line} of {signal.rows}{line === run.stats.centreLine ? ' · k-space centre' : ''} · peak {num(linePeak(signal as ComplexArray, line))}</div>
+          <div className={styles.muted}>ADC {line} of {signal.rows}{line === run.stats.centreLine ? ' · k-space centre' : ''} · peak {num(linePeak(signal as PartArray, line))}</div>
         </div>
       )}
       {signal === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}

@@ -1,6 +1,6 @@
 /** Plain-text renderings of simulation runs for tool results and reference context. */
 import type { Library } from '@pulseos/sim-library'
-import { formatSimReference, type AppliedParams, type SimReferenceToken, type SimRunRecord } from '@pulseos/sim-protocol'
+import { formatSimReference, type AppliedParams, type ImageRunRecord, type SimReferenceToken, type SimRunRecord, type SpectrumRunRecord } from '@pulseos/sim-protocol'
 
 function round(value: number, digits = 3): string {
   return Number(value.toPrecision(digits)).toString()
@@ -27,6 +27,8 @@ export function runReference(run: SimRunRecord, defaultEngine: string): string {
   return formatSimReference(run.rev, run.phantom, run.engine === defaultEngine ? null : run.engine)
 }
 
+interface SummaryOptions { defaultEngine: string; params?: Record<string, number>; applied?: AppliedParams; origin?: string; previous?: SimRunRecord }
+
 /**
  * Where a run's parameters come from: `pulseos`, or the upstream repository and commit, then the first reference.
  * @param library - the loaded library.
@@ -50,21 +52,46 @@ function parametersLine(run: SimRunRecord, applied: AppliedParams | undefined, o
     const values = applied?.tissues[names[0]!]
     return `${names.join('/')} ${entry}${values === undefined ? '' : ` (T1 ${round(values.t1)} s, T2 ${round(values.t2)} s, PD ${round(values.pd)})`}`
   })
+  if (run.params.inline) return `Parameters: inline YAML "${run.params.set}" for every tissue${tissues.length > 0 && applied !== undefined ? `; ${tissues.join('; ')}` : ''}.`
   return `Parameters: set ${run.params.set}; ${tissues.join('; ')}${origin === undefined ? '' : `. From ${origin}`}.`
 }
 
 /**
- * Compact summary of one run: identity, grid, signal, per-tissue image means and contrast ratios,
- * and the change from a previous run on the same phantom. No arrays.
+ * Compact summary of one run, without arrays. An imaging run: identity, grid, signal, per-tissue
+ * image means and contrast ratios. A spectral run: the Z-spectrum's minimum and its APT, NOE and
+ * MT points. Both: the change from a previous run of the same kind on the same phantom.
  * @param run - the run.
  * @param options - default engine, the revision's parameters, what the engine applied, where the parameters come from, and an earlier run to compare with.
  * @returns lines of text.
  */
-export function summarize(run: SimRunRecord, options: { defaultEngine: string; params?: Record<string, number>; applied?: AppliedParams; origin?: string; previous?: SimRunRecord }): string {
-  const lines: string[] = []
+export function summarize(run: SimRunRecord, options: SummaryOptions): string {
   const total = run.timing.totalMs ?? Object.values(run.timing).reduce((a, b) => a + b, 0)
-  lines.push(`Simulation ${runReference(run, options.defaultEngine)}: r${run.rev} (${run.seq}) on phantom ${run.phantom} with ${run.engine} ${run.engineVersion}, ${run.device}, ${run.cached ? 'from cache' : ms(total)}.`)
-  lines.push(parametersLine(run, options.applied, options.origin))
+  const head = `Simulation ${runReference(run, options.defaultEngine)}: r${run.rev} (${run.seq}) on phantom ${run.phantom} with ${run.engine} ${run.engineVersion}, ${run.device}, ${run.cached ? 'from cache' : ms(total)}.`
+  const lines = [head, parametersLine(run, options.applied, options.origin), ...(run.kind === 'spectrum' ? spectrumLines(run, options) : imageLines(run, options))]
+  if (run.warnings.length > 0) lines.push(`Warnings: ${run.warnings.join('; ')}.`)
+  return lines.join('\n')
+}
+
+const percent = (value: number) => `${round(value * 100)}%`
+
+function spectrumLines(run: SpectrumRunRecord, options: SummaryOptions): string[] {
+  const lines: string[] = []
+  const s = run.spectrum
+  lines.push(`Z-spectrum (one voxel): ${s.points} offsets from ${round(s.offsetRange[0])} to ${round(s.offsetRange[1])} ppm at ${round(s.b0)} T, `
+    + `${s.m0 === null ? 'no M0 scan (Z relative to the equilibrium water magnetisation)' : `normalised to the M0 scan (Mz ${round(s.m0)})`}; pools: ${s.pools.join(', ')}.`)
+  lines.push(`Minimum: Z = ${round(s.min.z)} at ${round(s.min.ppm)} ppm.`)
+  const before = options.previous?.kind === 'spectrum' ? options.previous.spectrum.markers : []
+  for (const marker of s.markers) {
+    const was = before.find(m => m.name === marker.name && m.ppm === marker.ppm)
+    lines.push(`${marker.name} point (${round(marker.ppm)} ppm): Z = ${round(marker.z)}${marker.mtrAsym === null ? '' : `, MTRasym = ${percent(marker.mtrAsym)}`}`
+      + `${was === undefined ? '' : ` (Z was ${round(was.z)} at r${options.previous!.rev})`}.`)
+  }
+  if (s.mtrAsymPeak !== null) lines.push(`Largest |MTRasym|: ${percent(s.mtrAsymPeak.mtrAsym)} at ${round(s.mtrAsymPeak.ppm)} ppm. MTRasym(ppm) = Z(-ppm) - Z(+ppm).`)
+  return lines
+}
+
+function imageLines(run: ImageRunRecord, options: SummaryOptions): string[] {
+  const lines: string[] = []
   const { grid, stats } = run
   lines.push(`Acquisition: ${grid.nx} x ${grid.ny} samples, FOV ${round(grid.fov[0] * 1e3)} x ${round(grid.fov[1] * 1e3)} mm${grid.cartesian ? '' : ' (not exactly Cartesian)'}; ${stats.repetitions} repetitions simulated on a ${stats.simResolution}^2 grid, starting from full magnetisation (only the sequence's own dummy scans approach steady state).`)
   if (options.params !== undefined) {
@@ -82,14 +109,13 @@ export function summarize(run: SimRunRecord, options: { defaultEngine: string; p
       lines.push(`Largest contrast: ${bright[0]}/${dark[0]} = ${round(bright[1] / Math.max(dark[1], 1e-12))}.`)
     }
   }
-  if (options.previous !== undefined) {
+  if (options.previous !== undefined && options.previous.kind !== 'spectrum') {
     const before = options.previous.stats.tissueMeans
     const changes = tissues.filter(([name]) => before[name] !== undefined && before[name] > 0)
       .map(([name, value]) => `${name} ${round(before[name]!)} -> ${round(value)} (${value >= before[name]! ? '+' : ''}${round((value / before[name]! - 1) * 100, 2)}%)`)
     if (changes.length > 0) lines.push(`Compared with r${options.previous.rev} on the same phantom: ${changes.join(', ')}.`)
   }
-  if (run.warnings.length > 0) lines.push(`Warnings: ${run.warnings.join('; ')}.`)
-  return lines.join('\n')
+  return lines
 }
 
 /**

@@ -1,7 +1,7 @@
 /**
  * Session records of the simulation service (DSH plugin records) and the `[[sim:...]]` reference.
  */
-import type { SimGrid, SimSettings, SimStats } from './contract.ts'
+import type { SimGrid, SimSettings, SimStats, SpectrumStats } from './contract.ts'
 
 export const SIM_RUN_RECORD = 'plugin:pulseos/sim-run'
 export const SIM_FAILED_RECORD = 'plugin:pulseos/sim-failed'
@@ -11,16 +11,17 @@ export type SimAuthor = 'model' | 'user'
 
 /** The parameter set a run used. */
 export interface RunParams {
-  /** Parameter-set ID. */
+  /** Parameter-set ID, or the name given to inline YAML. */
   set: string
   /** `SimParams.hash`: what was simulated, whatever the IDs. */
   hash: string
-  /** Tissue (or `*`) to library entry ID. */
+  /** Tissue (or `*`) to library entry ID; for inline YAML, to the inline name. */
   entries: Record<string, string>
+  /** True when the YAML came with the request instead of from the library. */
+  inline?: boolean
 }
 
-/** One finished simulation; its arrays are stored under `dataDir/sim/<hex of resultKey>/`. */
-export interface SimRunRecord {
+interface RunCommon {
   /** Run ID, unique in the session. */
   id: string
   rev: number
@@ -37,13 +38,20 @@ export interface SimRunRecord {
   device: string
   /** True when the result came from the cache without running the engine. */
   cached: boolean
-  grid: SimGrid
-  stats: SimStats
   timing: Record<string, number>
   warnings: string[]
   author: SimAuthor
   cause: string
 }
+
+/** A finished imaging simulation. Records written before spectral engines existed have no `kind`. */
+export interface ImageRunRecord extends RunCommon { kind?: 'image'; grid: SimGrid; stats: SimStats }
+
+/** A finished spectral simulation (Z-spectrum). */
+export interface SpectrumRunRecord extends RunCommon { kind: 'spectrum'; spectrum: SpectrumStats }
+
+/** One finished simulation; its arrays are stored under `dataDir/sim/<hex of resultKey>/`. */
+export type SimRunRecord = ImageRunRecord | SpectrumRunRecord
 
 /** Failure kinds: engine `unavailable`, `input` (the engine rejected the sequence or settings), `engine`, `timeout`, `cancelled`, `superseded`. */
 export type SimFailureKind = 'unavailable' | 'input' | 'engine' | 'timeout' | 'cancelled' | 'superseded'
@@ -126,4 +134,6 @@ export interface EngineState {
   error: string | null
   info: import('./contract.ts').EngineInfo | null
   phantoms: import('./contract.ts').PhantomInfo[] | null
+  /** Phantom used when a request for this engine names none. */
+  defaultPhantom: string
 }

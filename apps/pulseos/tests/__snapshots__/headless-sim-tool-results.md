@@ -47,7 +47,7 @@ Largest contrast: fat-like/csf-like = 6.07.
 Compared with r2 on the same phantom: fat-like 0.747 -> 0.971 (+30%), wm-like 0.487 -> 0.633 (+30%), short-T2 0.412 -> 0.536 (+30%), long-T2 0.357 -> 0.464 (+30%), gm-like 0.281 -> 0.365 (+30%), csf-like 0.123 -> 0.16 (+30%).
 
 ## sim_run (error)
-Error: the fake engine has no phantom "nope"; phantoms: tubes, brainweb-axial, broken.
+Error: the fake engine has no phantom "nope"; phantoms: tubes, brainweb-axial, broken, voxel.
 
 ## sim_summary
 Simulation [[sim:r2/tubes]]: r2 (gre2d) on phantom tubes with fake 1, cpu, 64 ms.
@@ -84,3 +84,24 @@ Mean signal per tissue (brightest first, relative to the brightest): fat-like 0.
 Largest contrast: fat-like/csf-like = 6.07.
 Compared with r2 on the same phantom: fat-like 0.747 -> 0.971 (+30%), wm-like 0.487 -> 0.633 (+30%), short-T2 0.412 -> 0.536 (+30%), long-T2 0.357 -> 0.464 (+30%), gm-like 0.281 -> 0.365 (+30%), csf-like 0.123 -> 0.16 (+30%).
 The latest simulation attempt (r2, tubes) failed: Parameter entry "Wang_3T--GM_3T_001_bmsim" (set "Wang_3T--GM_3T_001_bmsim", tissue "fat-like") has not been downloaded yet. Run `pnpm run sim-library:sync` to fetch it.
+
+## sim_run (error)
+Error: Simulation failed (input): Parameter entry "WM_3T_default_7pool_bmsim" (set "WM_3T_default_7pool_bmsim", tissue "*") has not been downloaded yet. Run `pnpm run sim-library:sync` to fetch it.
+
+## sim_run
+Simulation [[sim:r2/voxel]]: r2 (gre2d) on phantom voxel with fake 1, cpu, 17 ms.
+Parameters: inline YAML "water-only" for every tissue.
+Z-spectrum (one voxel): 17 offsets from -4 to 4 ppm at 3 T, no M0 scan (Z relative to the equilibrium water magnetisation); pools: water, amide.
+Minimum: Z = 0.0485 at 0 ppm.
+APT point (3.5 ppm): Z = 0.827, MTRasym = 7.28%.
+NOE point (-3.5 ppm): Z = 0.9.
+Largest |MTRasym|: 7.28% at 3.5 ppm. MTRasym(ppm) = Z(-ppm) - Z(+ppm).
+
+## sim_summary
+Simulation [[sim:r2/voxel]]: r2 (gre2d) on phantom voxel with fake 1, cpu, 17 ms.
+Parameters: inline YAML "water-only" for every tissue.
+Z-spectrum (one voxel): 17 offsets from -4 to 4 ppm at 3 T, no M0 scan (Z relative to the equilibrium water magnetisation); pools: water, amide.
+Minimum: Z = 0.0485 at 0 ppm.
+APT point (3.5 ppm): Z = 0.827, MTRasym = 7.28%.
+NOE point (-3.5 ppm): Z = 0.9.
+Largest |MTRasym|: 7.28% at 3.5 ppm. MTRasym(ppm) = Z(-ppm) - Z(+ppm).

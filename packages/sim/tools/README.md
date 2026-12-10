@@ -4,10 +4,12 @@ Model-facing simulation tools, plus `[[sim:...]]` references in user messages. B
 
 | Tool | Does |
 |---|---|
-| `sim_run` | Simulates a revision (default: the latest) on a phantom (default `brainweb-axial`) with a parameter set, waits for the result, and returns a compact summary. Optional: `params` (set ID; the default depends on the phantom: `brainweb-3t` for `brainweb-axial`, `tubes-3t` for `tubes`; upstream pulseq-cest entries work after `pnpm run sim-library:sync`), `engine`, `noise`, `resolution`. The run also appears in the user's Simulation panel. |
+| `sim_run` | Simulates a revision (default: the latest) on a phantom (default `brainweb-axial`) with a parameter set, waits for the result, and returns a compact summary. Optional: `params` (set ID; the default depends on the phantom: `brainweb-3t` for `brainweb-axial`, `tubes-3t` for `tubes`, `WM_3T_default_7pool_bmsim` for the `bmc` engine's `voxel`; upstream pulseq-cest entries work after `pnpm run sim-library:sync`), `params_yaml` (one pulseq-cest YAML for every tissue, instead of a set) with `params_name`, `engine`, `noise`, `resolution`. The run also appears in the user's Simulation panel. |
 | `sim_summary` | Summarizes a recorded run without simulating again. Default: the latest run. Optional filter: `params`. |
 
 A summary gives the run's reference token, engine and device, and one `Parameters:` line: the set, each tissue's entry with the T1, T2 and PD the engine reported, and where the set comes from (`pulseos`, or the upstream repository at its commit, then the first reference). Then the acquisition grid. It quotes the revision's contrast parameters (TE, TR, TI and flip angle, when the recipe has them) and the signal peaks. It lists the mean image magnitude per tissue, brightest first and relative to the brightest, and the largest contrast ratio. It also compares each tissue with the previous run on the same phantom. It never includes arrays.
+
+The summary of a spectral run (engine `bmc`) gives the Z-spectrum instead: the number of offsets, their range and B0, how Z was normalised, the parameter set and pools, the minimum, the `APT` (+3.5 ppm) and `NOE` (−3.5 ppm) points and, when the offsets reach 10 ppm or farther from water, the `MT` point, with Z and MTRasym, and the largest |MTRasym|. Against a previous spectral run on the same phantom it adds each point's earlier Z.
 
 These are expected failures, thrown as `HarnessError`s so the model sees `Error: ...`: no sequence yet, an unknown revision or engine (`PULSEOS_SIM_STATE`), and a failed simulation with its kind (`PULSEOS_SIM_FAILED`). A failure names the revision, the sequence and the engine, then the engine's own reason, or the parameter-set problem (unknown set, not synced, tissue not covered).
 
@@ -29,7 +31,7 @@ Cite runs in replies as [[sim:r<rev>/<phantom>]] so the user can open them in th
 
 #### Token effect
 
-About 350–450 tokens for the two schemas (estimated from their character count), on every request.
+About 550–650 tokens for the two schemas (estimated from their character count), on every request.
 
 #### KV Cache effect
 
@@ -39,11 +41,11 @@ The schemas are part of the stable tool prefix. They change only when this plugi
 
 #### What the model sees
 
-Plain-text summaries. `apps/pulseos/tests/__snapshots__/headless-sim-tool-results.md` shows a scripted run that builds, simulates, changes the flip angle, simulates again (once from the cache) and summarizes. That run uses the fake engine.
+Plain-text summaries. `apps/pulseos/tests/__snapshots__/headless-sim-tool-results.md` shows a scripted run that builds, simulates, changes the flip angle, simulates again (once from the cache) and summarizes. It ends with a Z-spectrum run from the fake engine's `voxel` phantom. That run uses the fake engine.
 
 #### Token effect
 
-About 9–11 lines per summary (roughly 200–300 tokens; the `Parameters:` line groups tissues that share an entry), and one line more for the comparison.
+About 9–11 lines per summary (roughly 200–300 tokens; the `Parameters:` line groups tissues that share an entry), and one line more for the comparison. A Z-spectrum summary is 6–8 lines.
 
 #### KV Cache effect
 

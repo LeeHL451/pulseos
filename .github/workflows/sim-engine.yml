@@ -1,12 +1,14 @@
 name: sim-engine
 
 # The MRzero engine needs torch (several GB), so it is not part of the default CI; the TypeScript
-# job tests ctx.pulseSim against the fake engine. Run this on demand or when the engine changes.
+# job tests ctx.pulseSim against the fake engine. Run this on demand or when an engine changes.
+# A pull request that touches either engine runs both jobs.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - 'sims/mrzero-mcp/**'
+      - 'sims/bmc-mcp/**'
 
 jobs:
   mrzero:
@@ -24,3 +26,17 @@ jobs:
         run: uv run --project sims/mrzero-mcp pytest sims/mrzero-mcp/tests
       - name: Docker image
         run: docker build -t pulseos/mrzero-mcp:ci sims/mrzero-mcp
+
+  bmc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          cache-dependency-glob: sims/bmc-mcp/uv.lock
+      - run: uv sync --project sims/bmc-mcp --locked
+      - name: pytest (own sequence and parameter set, MCP over stdio)
+        run: uv run --project sims/bmc-mcp pytest sims/bmc-mcp/tests
+      - name: Docker image
+        run: docker build -t pulseos/bmc-mcp:ci sims/bmc-mcp

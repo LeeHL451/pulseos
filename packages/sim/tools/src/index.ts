@@ -1,6 +1,7 @@
 /**
  * Model-facing simulation tools, and `[[sim:r<rev>/<phantom>]]` references in user messages.
- * - `sim_run` simulates a revision on a phantom through `ctx.pulseSim` and returns a compact summary.
+ * - `sim_run` simulates a revision on a phantom through `ctx.pulseSim` and returns a compact summary:
+ *   image contrast from an imaging engine, or the Z-spectrum from the `bmc` engine.
  * - `sim_summary` summarizes a recorded run, compared with the previous run on the same phantom.
  * - Before a model step, a user message containing `[[sim:...]]` tokens is followed by one context
  *   message (source kind `pulseos-sim-reference`) with each referenced run's summary.
@@ -85,12 +86,15 @@ export function apply(ctx: Context): void {
     description: 'Simulate the pulse sequence on a digital phantom (MR physics simulation of the revision\'s built .seq file, whatever the sequence) and get the image contrast: mean signal per tissue, contrast ratios and the change from the previous simulation. '
       + 'Phantoms: brainweb-axial (brain slice: gm, wm, csf, vessels, fat) and tubes (six vials with distinct T1/T2). Tissue parameters come from a parameter set (params); the result names the set and the T1, T2 and PD it used. '
       + 'The result also opens in the user\'s Simulation panel. '
+      + 'For a CEST/MT preparation (a pulseq-cest sequence with offsets_ppm), use engine bmc: a Bloch-McConnell simulation of one voxel (phantom voxel) that returns the Z-spectrum: its minimum, the APT (+3.5 ppm) and NOE (-3.5 ppm) points, an MT point when the offsets reach 10 ppm or farther from water, and MTRasym. '
       + `Build the sequence first (seq_build). ${CITE}`,
     parameters: {
       rev: REV,
       phantom: { type: 'string', description: 'Phantom ID; default brainweb-axial.' },
-      params: { type: 'string', description: 'Parameter-set ID. The default depends on the phantom: brainweb-3t for brainweb-axial, tubes-3t for tubes. Upstream pulseq-cest entries (library IDs such as Wang_3T--GM_3T_001_bmsim) are usable as a set after the user runs `pnpm run sim-library:sync`; a set that does not cover the phantom\'s tissues fails with the tissues it lacks.' },
-      engine: { type: 'string', description: 'Engine ID; default mrzero.' },
+      params: { type: 'string', description: 'Parameter-set ID. The default depends on the phantom: brainweb-3t for brainweb-axial, tubes-3t for tubes, WM_3T_default_7pool_bmsim for voxel (engine bmc). Upstream pulseq-cest entries (library IDs such as Wang_3T--GM_3T_001_bmsim) are usable as a set after the user runs `pnpm run sim-library:sync`; a set that does not cover the phantom\'s tissues fails with the tissues it lacks.' },
+      engine: { type: 'string', description: 'Engine ID; default mrzero. bmc simulates CEST/MT Z-spectra.' },
+      params_yaml: { type: 'string', description: 'Instead of params: one tissue as pulseq-cest parameter-set YAML text (water_pool, mt_pool, cest_pool, b0, gamma), used for every tissue of the phantom.' },
+      params_name: { type: 'string', description: 'A short name for params_yaml, recorded with the run; default "inline".' },
       noise: { type: 'number', description: 'Complex Gaussian noise as a fraction of the peak signal (0-1); default 0.' },
       resolution: { type: 'integer', description: 'Simulation grid per side (8-256); default the sequence matrix.' },
       cause: { type: 'string', required: true, description: 'One short line saying why, e.g. "check GM/WM contrast at flip 30".' },
@@ -106,6 +110,7 @@ export function apply(ctx: Context): void {
           ...(args.phantom === undefined ? {} : { phantom: args.phantom }),
           ...(args.engine === undefined ? {} : { engine: args.engine }),
           ...(args.params === undefined ? {} : { params: args.params }),
+          ...(args.params_yaml === undefined ? {} : { inlineParams: { name: args.params_name ?? 'inline', yaml: args.params_yaml } }),
           settings, author: 'model', cause: args.cause,
         }, exec.signal)
       } catch (error) {
@@ -123,7 +128,7 @@ export function apply(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'sim_summary',
-    description: `Summarize a recorded simulation (no new run): the parameter set it used, per-tissue signal, contrast ratios and the change from the previous run on the same phantom. Without arguments, the latest run. ${CITE}`,
+    description: `Summarize a recorded simulation (no new run): the parameter set it used, per-tissue signal and contrast ratios of an imaging run, or the Z-spectrum minimum and APT/NOE/MT points of a bmc run, and the change from the previous run on the same phantom. Without arguments, the latest run. ${CITE}`,
     parameters: {
       rev: REV,
       phantom: { type: 'string', description: 'Phantom ID; default any.' },
