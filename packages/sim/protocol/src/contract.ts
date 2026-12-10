@@ -125,6 +125,13 @@ export interface SimStats {
   repetitions: number
 }
 
+/** What an engine reports it applied: the parameters it used per tissue, read from the YAML it was sent. */
+export interface AppliedParams {
+  set: string
+  hash: string
+  tissues: Record<string, { entry: string; t1: number; t2: number; pd: number }>
+}
+
 /** `simulate` structured result. */
 export interface SimulateReply {
   resultKey: string
@@ -135,6 +142,8 @@ export interface SimulateReply {
   warnings: string[]
   device: string
   phantomHash: string
+  /** Present when the engine was sent `params`. */
+  params?: AppliedParams
 }
 
 const HEX64 = /^[0-9a-f]{64}$/
@@ -172,10 +181,20 @@ export function parseSimulateReply(value: unknown): SimulateReply {
   }
   if (!isObject(stats) || typeof stats.signalPeak !== 'number' || !isObject(stats.tissueMeans)) throw new Error('simulate returned no valid stats')
   if (!isObject(grid) || typeof grid.nx !== 'number' || typeof grid.ny !== 'number') throw new Error('simulate returned no valid grid')
+  if (value.params !== undefined) parseAppliedParams(value.params)
   return {
     warnings: [], timing: {}, device: 'unknown', phantomHash: '',
     ...value,
   } as unknown as SimulateReply
+}
+
+function parseAppliedParams(value: unknown): void {
+  if (!isObject(value) || typeof value.set !== 'string' || typeof value.hash !== 'string' || !isObject(value.tissues)) throw new Error('simulate returned invalid params')
+  for (const [tissue, applied] of Object.entries(value.tissues)) {
+    if (!isObject(applied) || typeof applied.entry !== 'string' || typeof applied.t1 !== 'number' || typeof applied.t2 !== 'number' || typeof applied.pd !== 'number') {
+      throw new Error(`simulate returned invalid params for tissue "${tissue}"`)
+    }
+  }
 }
 
 /**

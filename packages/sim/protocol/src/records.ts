@@ -9,6 +9,16 @@ export const SIM_FAILED_RECORD = 'plugin:pulseos/sim-failed'
 /** Who asked for a simulation. */
 export type SimAuthor = 'model' | 'user'
 
+/** The parameter set a run used. */
+export interface RunParams {
+  /** Parameter-set ID. */
+  set: string
+  /** `SimParams.hash`: what was simulated, whatever the IDs. */
+  hash: string
+  /** Tissue (or `*`) to library entry ID. */
+  entries: Record<string, string>
+}
+
 /** One finished simulation; its arrays are stored under `dataDir/sim/<hex of resultKey>/`. */
 export interface SimRunRecord {
   /** Run ID, unique in the session. */
@@ -19,7 +29,9 @@ export interface SimRunRecord {
   engineVersion: string
   phantom: string
   settings: SimSettings
-  /** `sha256:<hex>` over seq, engine, phantom and settings. */
+  /** Absent only in session logs written before parameter sets existed. */
+  params?: RunParams
+  /** `sha256:<hex>` over seq, engine, phantom, parameters and settings. */
   resultKey: string
   seqHash: string
   device: string
@@ -43,6 +55,8 @@ export interface SimFailedRecord {
   engine: string
   phantom: string
   settings: SimSettings
+  /** Parameter-set ID that was asked for; absent in older logs. */
+  params?: string
   author: SimAuthor
   cause: string
   error: { kind: SimFailureKind; message: string }

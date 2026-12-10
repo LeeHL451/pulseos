@@ -16,6 +16,13 @@ describe('pulseos.sim/1 replies', () => {
     expect(parseSimulateReply(reply)).toMatchObject({ resultKey: key, warnings: [], device: 'unknown' })
   })
 
+  it('keeps the parameters an engine reports and rejects malformed ones', () => {
+    const params = { set: 's', hash: `sha256:${'a'.repeat(64)}`, tissues: { gm: { entry: 'e', t1: 1.3, t2: 0.1, pd: 0.8 } } }
+    expect(parseSimulateReply({ ...reply, params }).params).toEqual(params)
+    expect(parseSimulateReply(reply).params).toBeUndefined()
+    expect(() => parseSimulateReply({ ...reply, params: { ...params, tissues: { gm: { entry: 'e' } } } })).toThrow('params for tissue "gm"')
+  })
+
   it('rejects replies that could escape the result directory or lack parts', () => {
     expect(() => parseSimulateReply({ ...reply, resultKey: '../etc' })).toThrow('resultKey')
     expect(() => parseSimulateReply({ ...reply, parts: { ...reply.parts, image: part('../x.c64') } })).toThrow('"image"')
