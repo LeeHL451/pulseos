@@ -6,23 +6,25 @@
 
 | Method | Purpose |
 |---|---|
-| `run(session, request, signal?)` | Queue a simulation of `request.rev` (default: the latest revision) on `request.phantom` with `request.engine`. Returns `{id, done}`; `done` resolves to the recorded run or failure. |
+| `run(session, request, signal?)` | Queue a simulation of `request.rev` (default: the latest revision) on `request.phantom` with `request.engine` and the parameter set `request.params` (default: `defaultParams[phantom]`). Throws `SimRequestError` when there is neither, naming the phantom and the sets offered. Resolves to `{id, done}`; `done` resolves to the recorded run or failure. |
 | `cancel(session, id?)` | Cancel one job, or every job of the session. A running job stops at the engine's next checkpoint. |
 | `state(session)` | Runs and the last failure, folded from the session log. |
 | `jobsOf(session)` | Queued and running jobs with live progress (in memory). |
 | `engines()` / `connect(engine?)` | Engine status (`stopped`, `starting`, `ready`, `unavailable` with the error and stderr tail), identity and phantoms; `connect` starts one. |
 | `result(key)` / `part(key, part)` | Stored metadata and arrays, with size checks. |
+| `paramSets(phantom?)` / `library()` | The parameter sets for a picker, and the loaded library. Both read the library from disk on every call, so `pnpm run sim-library:sync` shows up without a restart. |
 | `onChange(listener)` | Job and engine changes. |
 
 ### How a run works
 
 1. The service reads the revision's `.seq` from `ctx.pulseSeq.seqPath` and hashes it.
-2. It starts the engine if needed and looks up the phantom's content hash.
-3. It computes the result key: `sha256(protocol, seqHash, engine, engineVersion, phantomHash, settings)`. If `dataDir/sim/<key>/meta.json` already exists, it records the run as `cached` without calling the engine.
-4. Otherwise it calls `simulate` with the `.seq` text inline. Progress feeds `jobsOf`; the deadline is `timeoutMs`.
-5. It appends `plugin:pulseos/sim-run` or `plugin:pulseos/sim-failed`.
+2. It starts the engine if needed and looks up the phantom and its tissues.
+3. It resolves the parameter set for those tissues (`resolveParams`). An unknown set, an upstream entry that is not synced or is stale, or a tissue the set does not cover finishes the job as an `input` failure with the library's message.
+4. It computes the result key: `sha256(protocol, seqHash, engine, engineVersion, phantomHash, params.hash, settings)`; two sets with the same YAML share results. If `dataDir/sim/<key>/meta.json` already exists, it records the run as `cached` without calling the engine.
+5. Otherwise it calls `simulate` with the `.seq` text and `params` inline. Progress feeds `jobsOf`; the deadline is `timeoutMs`.
+6. It appends `plugin:pulseos/sim-run` or `plugin:pulseos/sim-failed`.
 
-Each engine runs one job at a time; jobs from all sessions share that queue. A newer request from the same session for the same phantom supersedes an older one that hasn't started yet; superseded jobs aren't recorded.
+Each engine runs one job at a time; jobs from all sessions share that queue. A newer request from the same session for the same phantom and parameter set supersedes an older one that hasn't started yet; superseded jobs aren't recorded.
 
 ### Engines and launchers
 
@@ -32,7 +34,7 @@ Engines are configured by ID under `engines`. Each one is a process the service 
 |---|---|
 | `docker` (default) | `docker run -i --rm` with `--network none`, `--read-only`, a tmpfs `/tmp`, `--cap-drop ALL`, `no-new-privileges`, `--user <host uid:gid>` (never root), `--pids-limit`, `--memory`, and one writable mount: `dataDir/sim` → `/data`. `gpu: N` adds `--gpus device=N`; `gpu: null` runs on the CPU. |
 | `local` | `command` plus `--out <dataDir/sim> --device <device>`, e.g. the `sims/mrzero-mcp` uv environment without Docker. |
-| `fake` | `src/fake-engine.ts`: a real MCP server over stdio that draws analytic vials. Used by tests and CI. |
+| `fake` | `src/fake-engine.ts`: a real MCP server over stdio that draws analytic vials. Used by tests and CI. Its brightness depends on the sequence and parameter-set hashes, and it reports the T1, T2 and PD it reads from each tissue's `water_pool`. |
 
 The service creates `dataDir/sim` before it starts an engine, because Docker would otherwise create a missing mount source owned by root. Running Docker means the user running pulseos can effectively act as root on the host; rootless Docker avoids that.
 
@@ -43,6 +45,8 @@ The service creates `dataDir/sim` before it starts an engine, because Docker wou
 | `dataDir` | `<repo>/.pulseos-data` (results in `dataDir/sim`) |
 | `engines` | `{ mrzero: { launcher: docker, image: pulseos/mrzero-mcp:dev, gpu: 0, memory: 16g } }` |
 | `defaultEngine` / `defaultPhantom` | `mrzero` / `brainweb-axial` |
+| `defaultParams` | `{ brainweb-axial: brainweb-3t, tubes: tubes-3t }`: the set per phantom when a request names none |
+| `libraryDir` | `profiles/sim-library`; upstream YAML is read from `<dataDir>/sim-library` |
 | `timeoutMs` | 600000 |
 | `connectTimeoutMs` | 180000 (Docker start plus torch import) |
 | `idleShutdownMs` | 900000; `0` keeps engines running |
@@ -55,6 +59,10 @@ For example, a CPU-only machine without Docker would add this patch:
     engines:
       mrzero: { launcher: local, device: cpu }
 ```
+
+### Failures
+
+A failure message says what to do. An engine's own error is wrapped as `the <engine> engine rejected r<rev> (<sequence>): <reason>` (input it cannot simulate) or `the <engine> engine failed on r<rev> (<sequence>): <reason>`, for any sequence.
 
 ## Model Experience
 

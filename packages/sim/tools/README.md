@@ -4,12 +4,12 @@ Model-facing simulation tools, plus `[[sim:...]]` references in user messages. B
 
 | Tool | Does |
 |---|---|
-| `sim_run` | Simulates a revision (default: the latest) on a phantom (default `brainweb-axial`), waits for the result, and returns a compact summary. Optional: `engine`, `noise`, `resolution`. The run also appears in the user's Simulation panel. |
-| `sim_summary` | Summarizes a recorded run without simulating again. Default: the latest run. |
+| `sim_run` | Simulates a revision (default: the latest) on a phantom (default `brainweb-axial`) with a parameter set, waits for the result, and returns a compact summary. Optional: `params` (set ID; the default depends on the phantom: `brainweb-3t` for `brainweb-axial`, `tubes-3t` for `tubes`; upstream pulseq-cest entries work after `pnpm run sim-library:sync`), `engine`, `noise`, `resolution`. The run also appears in the user's Simulation panel. |
+| `sim_summary` | Summarizes a recorded run without simulating again. Default: the latest run. Optional filter: `params`. |
 
-A summary gives the run's reference token, engine and device, and the acquisition grid. It quotes the revision's contrast parameters (TE, TR, TI and flip angle, when the recipe has them) and the signal peaks. It lists the mean image magnitude per tissue, brightest first and relative to the brightest, and the largest contrast ratio. It also compares each tissue with the previous run on the same phantom. It never includes arrays.
+A summary gives the run's reference token, engine and device, and one `Parameters:` line: the set, each tissue's entry with the T1, T2 and PD the engine reported, and where the set comes from (`pulseos`, or the upstream repository at its commit, then the first reference). Then the acquisition grid. It quotes the revision's contrast parameters (TE, TR, TI and flip angle, when the recipe has them) and the signal peaks. It lists the mean image magnitude per tissue, brightest first and relative to the brightest, and the largest contrast ratio. It also compares each tissue with the previous run on the same phantom. It never includes arrays.
 
-These are expected failures, thrown as `HarnessError`s so the model sees `Error: ...`: no sequence yet, an unknown revision or engine (`PULSEOS_SIM_STATE`), and a failed simulation with its kind (`PULSEOS_SIM_FAILED`).
+These are expected failures, thrown as `HarnessError`s so the model sees `Error: ...`: no sequence yet, an unknown revision or engine (`PULSEOS_SIM_STATE`), and a failed simulation with its kind (`PULSEOS_SIM_FAILED`). A failure names the revision, the sequence and the engine, then the engine's own reason, or the parameter-set problem (unknown set, not synced, tissue not covered).
 
 **References.** Before a model step, each user message that contains `[[sim:r<rev>/<phantom>]]` tokens is followed by one context message. Its source kind is `pulseos-sim-reference`, and it holds the summary of each referenced run (the latest run of that revision and phantom), or `unresolved`. At most 8 tokens per message are expanded.
 
@@ -43,7 +43,7 @@ Plain-text summaries. `apps/pulseos/tests/__snapshots__/headless-sim-tool-result
 
 #### Token effect
 
-About 8–10 lines per summary (roughly 150–250 tokens), and one line more for the comparison.
+About 9–11 lines per summary (roughly 200–300 tokens; the `Parameters:` line groups tissues that share an entry), and one line more for the comparison.
 
 #### KV Cache effect
 

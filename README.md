@@ -103,7 +103,7 @@ Scanner limits live in `profiles/scanner/<id>.json`. The default is `generic` (3
 
 ## Simulation parameter library
 
-A simulation names a parameter set, a map from tissue to a pulseq-cest YAML entry in `profiles/sim-library/`. Engines read the same YAML, so one library serves MRzero and Bloch-McConnell engines. Entries from the upstream [pulseq-cest-library](https://github.com/kherz/pulseq-cest-library) are pinned by sidecar but not committed, because upstream has no license. Download them with `pnpm run sim-library:sync` (into `.pulseos-data/sim-library/`). See [profiles/sim-library/README.md](profiles/sim-library/README.md).
+A simulation names a parameter set, a map from tissue to a pulseq-cest YAML entry in `profiles/sim-library/`. Engines read the same YAML, so one library serves MRzero and Bloch-McConnell engines. Entries from the upstream [pulseq-cest-library](https://github.com/kherz/pulseq-cest-library) are pinned by sidecar but not committed, because upstream has no license. Download them with `pnpm run sim-library:sync` (into `.pulseos-data/sim-library/`). The Simulation panel simulates the revision the Sequence tab shows, with the set picked in its params picker (default per phantom: `brainweb-3t`, `tubes-3t`); every run records the set it used. See [profiles/sim-library/README.md](profiles/sim-library/README.md).
 
 ## License
 

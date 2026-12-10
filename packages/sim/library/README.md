@@ -10,7 +10,7 @@ listSets(library, 'brainweb-axial')              // ParamSetInfo[] for a picker
 resolveParams(library, 'brainweb-3t', ['gm'])    // SimParams; throws ParamSetError
 ```
 
-- `loadLibrary({ libraryDir, dataDir })` validates every sidecar and set file and throws an error naming file and field. Upstream YAML is read from `<dataDir>/sim-library/<id>.yaml`; a missing file gives `yaml: null` (not synced yet), a file whose sha256 differs from the sidecar's throws.
+- `loadLibrary({ libraryDir, dataDir })` validates every sidecar and set file and throws an error naming file and field. Upstream YAML is read from `<dataDir>/sim-library/<id>.yaml`; a missing file gives `yaml: null` (not synced yet), a file whose sha256 differs from the sidecar's also gives `yaml: null` with `stale: true`, for that entry only. `resolveParams` then names the entry and says to rerun `pnpm run sim-library:sync`.
 - `listSets(library, phantom?)` lists id, title, description, `implicit`, `available` (every entry has its YAML), `sources` and de-duplicated `references`. With a phantom it keeps sets for that phantom and sets for any phantom. Explicit sets come first.
 - `resolveParams(library, setId, tissues)` returns only the tissues asked for, with `*` expanded. With no tissues it returns `{ '*': ... }` for a set that has `*`, otherwise every tissue the set names. `hash` is `sha256:` over the sorted `[tissue, sha256(yaml)]` pairs, so it ignores IDs and titles.
 - `ParamSetError` (`kind`: `unknown-set`, `not-synced`, `tissue-not-covered`) carries a message meant for the user.

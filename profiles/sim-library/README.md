@@ -52,7 +52,7 @@ pnpm run sim-library:sync                # downloads into .pulseos-data/sim-libr
 pnpm run sim-library:sync -- --data-dir <dir>
 ```
 
-The script checks each file's sha256, skips files that are already present and correct, writes through a temporary file, and exits non-zero naming every file that failed. Until it has run, upstream entries are listed as unavailable and resolving them fails with a message that names the entry. `.pulseos-data/` is git-ignored. A spec (`packages/sim/library/tests/real-library.spec.ts`) fails if an entry YAML in `entries/` belongs to a sidecar that is not `pulseos`, or has no sidecar.
+The script checks each file's sha256, skips files that are already present and correct, writes through a temporary file, and exits non-zero naming every file that failed. Until it has run, upstream entries are listed as unavailable and resolving them fails with a message that names the entry. A synced file that no longer matches its sidecar's sha256 is treated the same way, and the message says it is stale. `.pulseos-data/` is git-ignored. A spec (`packages/sim/library/tests/real-library.spec.ts`) fails if an entry YAML in `entries/` belongs to a sidecar that is not `pulseos`, or has no sidecar.
 
 ### Add an entry
 
