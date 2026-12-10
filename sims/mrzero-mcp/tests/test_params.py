@@ -65,6 +65,8 @@ def test_brainweb_set_reproduces_the_stored_maps() -> None:
     for name in ("PD", "T1", "T2"):
         np.testing.assert_allclose(getattr(applied, name), getattr(phantom, name), rtol=1e-4, atol=1e-6, err_msg=name)
     np.testing.assert_array_equal(applied.B0, phantom.B0)
+    with_params, plain = run(library_params("brainweb-3t"), phantom), run(None, phantom)
+    assert with_params.stats["imageMax"] == pytest.approx(plain.stats["imageMax"], rel=1e-4)
 
 
 def test_changing_one_tissue_changes_its_signal_and_not_the_geometry() -> None:

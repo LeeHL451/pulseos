@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from contextlib import contextmanager
@@ -104,23 +105,61 @@ def _progress_hook(progress: Callable[[int, int], None]):
         main_pass.tqdm = original
 
 
+_SUPPORTED = "the MRzero engine reconstructs single-slice 2D Cartesian sequences only"
+
+
 def _grid(kspace: np.ndarray, samples_per_adc: int) -> dict:
-    """Infer the Cartesian matrix and FOV from the ADC trajectory (1/m)."""
-    kx, ky = kspace[:, 0], kspace[:, 1]
+    """Infer the Cartesian matrix and FOV (m) from the ADC trajectory (1/m); anything else is an input error."""
+    kx, ky, kz = kspace[:, 0], kspace[:, 1], kspace[:, 2]
     n = len(kx)
     nx = samples_per_adc
     ny = n // nx
-    dkx = float(np.median(np.abs(np.diff(kx[:nx])))) if nx > 1 else 0.0
-    lines = np.unique(np.round(ky.reshape(ny, nx).mean(axis=1), 6))
+    extent = max(float(np.ptp(kx)), float(np.ptp(ky)), 1.0)
+    planes = len(np.unique(np.round(kz / (1e-3 * extent))))
+    if planes > 1:
+        raise SimulationError(f"the ADC trajectory covers {planes} kz planes; {_SUPPORTED}")
+    if nx < 2:
+        raise SimulationError(f"each ADC event has {nx} sample; {_SUPPORTED}, so a readout needs several samples")
+    line_ky = ky.reshape(ny, nx)
+    means = np.round(line_ky.mean(axis=1), 6)
+    lines = np.unique(means)
     dky = float(np.median(np.diff(lines))) if len(lines) > 1 else 0.0
-    if dkx <= 0 or dky <= 0:
-        raise SimulationError("the sequence's ADC trajectory is not a 2D Cartesian grid; only Cartesian 2D sequences are supported yet")
+    dkx = float(np.median(np.abs(np.diff(kx[:nx]))))
+    spread = float(np.ptp(line_ky, axis=1).max())
+    if dkx <= 0 or dky <= 0 or spread > 0.1 * dky:
+        raise SimulationError(
+            f"the ADC trajectory is not a set of readout lines along kx: {ny} readout{'s' if ny != 1 else ''} cover "
+            f"{len(lines)} distinct ky position{'s' if len(lines) != 1 else ''} and ky changes by up to {spread:.3g} 1/m within one readout "
+            f"(radial, spiral, EPI and single-readout trajectories are not supported); {_SUPPORTED}")
+    if len(lines) < ny:
+        raise SimulationError(
+            f"the sequence acquires {ny} readout lines at only {len(lines)} distinct ky positions; repeated lines "
+            f"(several slices, averages or contrasts) do not fit one 2D k-space grid; {_SUPPORTED}")
     # Index from the smallest k so half-sample readout offsets stay on the grid.
     rx, ry = (kx - kx.min()) / dkx, (ky - ky.min()) / dky
     ix, iy = np.round(rx).astype(int), np.round(ry).astype(int)
     on_grid = bool((np.abs(rx - ix) < 0.05).all() and (np.abs(ry - iy) < 0.05).all())
     inside = ix.max() < nx and iy.max() < ny
     return {"nx": nx, "ny": ny, "fov": [1 / dkx, 1 / dky], "cartesian": bool(on_grid and inside), "ix": ix, "iy": iy}
+
+
+def _check_phantom_fits(phantom: PhantomMaps, fov: list[float]) -> None:
+    """The object must lie inside the sequence's FOV, or the image wraps around."""
+    occupied = np.argwhere(phantom.PD[:, :, 0] > 0)
+    if len(occupied) == 0:
+        return
+    size = [phantom.fov[i] / phantom.PD.shape[i] for i in (0, 1)]
+    half = [float(np.abs((occupied[:, i] + 0.5) * size[i] - phantom.fov[i] / 2).max() + size[i] / 2) for i in (0, 1)]
+    if any(2 * half[i] > fov[i] * 1.01 for i in (0, 1)):
+        raise SimulationError(
+            f'phantom "{phantom.id}" fills {2 * half[0] * 1e3:.0f} x {2 * half[1] * 1e3:.0f} mm around the centre but the sequence\'s '
+            f"field of view is {fov[0] * 1e3:.0f} x {fov[1] * 1e3:.0f} mm; the object would wrap around in the image. "
+            "Use a sequence with a larger field of view")
+
+
+def _declared_version(seq_text: str) -> str:
+    match = re.search(r"\[VERSION\]\s+major\s+(\d+)\s+minor\s+(\d+)\s+revision\s+(\d+)", seq_text)
+    return f" (it declares Pulseq version {'.'.join(match.groups())}; MRzero reads 1.5)" if match else ""
 
 
 def _tissue_means(phantom: PhantomMaps, image: np.ndarray, fov: list[float]) -> dict[str, float]:
@@ -165,18 +204,22 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
         try:
             seq = mr0.Sequence.import_file(str(path))
         except Exception as error:  # noqa: BLE001 - parser errors are user input errors
-            raise SimulationError(f"MRzero could not read the .seq file: {error}") from error
+            raise SimulationError(f"MRzero could not read the .seq file{_declared_version(seq_text)}: {error}") from error
     timing["parseMs"] = (time.perf_counter() - t) * 1e3
 
+    if len(seq) == 0 or not any(float(rep.pulse.angle.abs()) > 0 for rep in seq):
+        raise SimulationError("the sequence has no RF pulse, so nothing is excited and there is no signal to simulate")
     kspace = seq.get_kspace().cpu().numpy()
     adc_reps = [rep for rep in seq if int(rep.adc_usage.gt(0).sum()) > 0]
     if not adc_reps or len(kspace) == 0:
-        raise SimulationError("the sequence has no ADC samples")
-    per_adc = {int(rep.adc_usage.gt(0).sum()) for rep in adc_reps}
-    if len(per_adc) != 1:
-        raise SimulationError("ADC events have different sample counts; only Cartesian 2D sequences are supported yet")
-    samples = per_adc.pop()
+        raise SimulationError("the sequence has no ADC samples, so nothing is acquired to reconstruct")
+    counts = [int(rep.adc_usage.gt(0).sum()) for rep in adc_reps]
+    if len(set(counts)) != 1:
+        found = ", ".join(f"{c} samples x {counts.count(c)}" for c in sorted(set(counts)))
+        raise SimulationError(f"ADC readouts have different sample counts ({found}); the MRzero engine needs every readout to have the same number")
+    samples = counts[0]
     grid = _grid(kspace, samples)
+    _check_phantom_fits(phantom, grid["fov"])
     nx, ny = grid["nx"], grid["ny"]
 
     t = time.perf_counter()
