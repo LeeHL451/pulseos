@@ -244,3 +244,15 @@ export function clampView(view: Viewport, duration: number, minSpan = 2e-6): Vie
   if (!Number.isFinite(t0)) t0 = 0
   return { t0, t1: t0 + span }
 }
+
+/** Nominal field strengths and the measured-B0 band (tesla, inclusive) each one labels. */
+const NOMINAL_B0: readonly [nominal: number, low: number, high: number][] = [
+  [1.5, 1.3, 1.7],
+  [3, 2.5, 3.5],
+  [7, 6.8, 7.2],
+]
+
+/** The field strength a scanner is known by: 2.89362 T reads as 3 T. B0 outside every band is shown as is. */
+export function nominalB0(b0_T: number): number {
+  return NOMINAL_B0.find(([, low, high]) => b0_T >= low && b0_T <= high)?.[0] ?? b0_T
+}

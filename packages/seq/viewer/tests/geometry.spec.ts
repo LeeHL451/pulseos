@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { SequenceModel } from '@pulseos/seq-protocol'
-import { clampView, formatDuration, formatTime, interpolate, SequenceIndex, ticks, waveform } from '../src/client/geometry.ts'
+import { clampView, formatDuration, formatTime, interpolate, nominalB0, SequenceIndex, ticks, waveform } from '../src/client/geometry.ts'
 import { changedIds, matchesSelection } from '../src/client/store.ts'
 import { hitTest, layoutRows } from '../src/client/draw.ts'
 
@@ -94,5 +94,16 @@ describe.skipIf(!existsSync(python))('on a gre2d model', () => {
   it('flashes only the events that changed', () => {
     expect([...changedIds(a, b)].toSorted()).toEqual(['gre2d:excitation.rf'])
     expect(changedIds(a, a).size).toBe(0)
+  })
+})
+
+describe('nominalB0', () => {
+  it('labels measured B0 with the field strength the scanner is known by', () => {
+    expect([1.3, 1.494, 1.7].map(nominalB0)).toEqual([1.5, 1.5, 1.5])
+    expect([2.5, 2.89362, 3, 3.5].map(nominalB0)).toEqual([3, 3, 3, 3])
+    expect([6.8, 6.980936, 7.2].map(nominalB0)).toEqual([7, 7, 7])
+  })
+  it('shows B0 outside every band as is', () => {
+    expect([0.55, 1.29, 2, 3.51, 7.21].map(nominalB0)).toEqual([0.55, 1.29, 2, 3.51, 7.21])
   })
 })

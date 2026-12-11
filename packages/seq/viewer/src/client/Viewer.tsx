@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import {
   resolve, resolveBetween, type Channel, type ResolvedElement, type RevisionRecord, type SequenceEvent, type SequenceModel,
 } from '@pulseos/seq-protocol'
-import { CHANNELS, clampView, formatDuration, formatTime, type Viewport } from './geometry.ts'
+import { CHANNELS, clampView, formatDuration, formatTime, nominalB0, type Viewport } from './geometry.ts'
 import { DARK, drawOverview, drawTracks, hitTest, layoutRows, LIGHT, type DrawInput, type Palette, type Row } from './draw.ts'
 import type { ViewerSnapshot, ViewerStore } from './store.ts'
 import type { SchemeSource } from './theme.ts'
@@ -201,7 +201,7 @@ function ProfilePicker({ snap, store, shown, limits }: { snap: ViewerSnapshot; s
         onChange={(event) => { void store.selectProfile(event.target.value) }}
       >
         {options.map(p => (
-          <option key={p.id} value={p.id} title={p.title}>{Number.isFinite(p.b0_T) ? `${p.id} · ${p.b0_T} T` : p.id}</option>
+          <option key={p.id} value={p.id} title={p.title}>{Number.isFinite(p.b0_T) ? `${p.id} · ${nominalB0(p.b0_T)} T` : p.id}</option>
         ))}
       </select>
     </label>
