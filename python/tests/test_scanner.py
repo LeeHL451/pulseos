@@ -29,6 +29,14 @@ def test_generic_limits_build_a_valid_block():
     assert ok, errors
 
 
+@pytest.mark.parametrize("profile_id", sorted(p.stem for p in BUNDLED_PROFILE_DIRECTORY.glob("*.json")))
+def test_bundled_profiles_load(profile_id):
+    """Every shipped profile, including the Siemens ones with dots and capitals in their ids, loads and converts."""
+    profile = load_profile(profile_id)
+    assert profile.id == profile_id
+    to_opts(profile)
+
+
 def _write(tmp_path, name, profile):
     (tmp_path / f"{name}.json").write_text(json.dumps(profile))
     return tmp_path

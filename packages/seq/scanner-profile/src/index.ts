@@ -80,7 +80,7 @@ function rejectUnknownKeys(value: object, allowed: string[], where: string): voi
  * @returns the validated profile.
  */
 export function loadScannerProfile(directory: string, id: string): ScannerProfile {
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) throw new Error(`scanner profile id "${id}" must match [a-z0-9][a-z0-9_-]*`)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) throw new Error(`scanner profile id "${id}" must match [A-Za-z0-9][A-Za-z0-9._-]*`)
   const file = join(directory, `${id}.json`)
   const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${file}: expected a JSON object`)

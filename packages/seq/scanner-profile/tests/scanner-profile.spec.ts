@@ -1,5 +1,5 @@
 /** Scanner profiles load from JSON and invalid profiles fail the plugin load. */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -42,6 +42,19 @@ describe('ScannerProfileService', () => {
     onTestFinished(() => ctx.fiber.dispose())
     await ctx.plugin(ScannerProfileService, { profile: 'strong', directory: profileDir({ strong: custom }) })
     expect(ctx.scannerProfile.limits().max_grad_mT_per_m).toBe(80)
+  })
+})
+
+describe('bundled profiles', () => {
+  const ids = readdirSync(BUNDLED_PROFILE_DIRECTORY).filter(name => name.endsWith('.json')).map(name => name.slice(0, -'.json'.length))
+
+  it('includes the Siemens profiles', () => {
+    expect(ids).toContain('Cima.X-X60_2Tx_128Rx_MNO')
+    expect(ids).toContain('Prisma-XR_128Rx_MNO')
+  })
+
+  it.each(ids)('%s loads', id => {
+    expect(loadScannerProfile(BUNDLED_PROFILE_DIRECTORY, id).id).toBe(id)
   })
 })
 

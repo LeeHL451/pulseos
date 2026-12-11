@@ -1,0 +1,17 @@
+{
+  "id": "VidaFit-XQ_2Tx_64Rx_MNO",
+  "title": "Siemens VidaFit 3.0T / XQ",
+  "description": "Siemens VidaFit 3.0T / XQ",
+  "limits": {
+    "b0_T": 2.89362,
+    "max_grad_mT_per_m": 43.0,
+    "max_slew_T_per_m_per_s": 180.18018018018017,
+    "grad_raster_time_s": 1E-05,
+    "rf_raster_time_s": 1E-06,
+    "adc_raster_time_s": 1E-07,
+    "block_duration_raster_s": 1E-05,
+    "rf_dead_time_s": 0.0001,
+    "rf_ringdown_time_s": 2E-05,
+    "adc_dead_time_s": 1E-05
+  }
+}

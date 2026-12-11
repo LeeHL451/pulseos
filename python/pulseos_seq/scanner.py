@@ -15,7 +15,7 @@ import pypulseq as pp
 
 BUNDLED_PROFILE_DIRECTORY = Path(__file__).resolve().parents[2] / "profiles" / "scanner"
 
-_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _NON_NEGATIVE = {"rf_dead_time_s", "rf_ringdown_time_s", "adc_dead_time_s"}
 
 
@@ -74,7 +74,7 @@ def load_profile(profile_id: str = "generic", directory: Path | str | None = Non
     ``directory`` defaults to the profiles shipped in this repository.
     """
     if not _ID_PATTERN.match(profile_id):
-        raise ScannerProfileError(f'scanner profile id "{profile_id}" must match [a-z0-9][a-z0-9_-]*')
+        raise ScannerProfileError(f'scanner profile id "{profile_id}" must match [A-Za-z0-9][A-Za-z0-9._-]*')
     path = Path(directory if directory is not None else BUNDLED_PROFILE_DIRECTORY) / f"{profile_id}.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
