@@ -12,16 +12,19 @@
 | `recipe(session, rev?)` | Recipe source of a revision, or of the next build. Before the first build this is the default bundled recipe. |
 | `model(hash)` / `modelOf(session, revision)` | Load a stored model. `modelOf` rebuilds it from the recorded recipe and parameters when the store no longer has it, for example after moving machines. |
 | `seqPath(revision)` | Path of the revision's `.seq` file. |
+| `profileId(session)` | Scanner profile the session's next build uses: its selection, or the configured default. |
+| `selectProfile(session, id, author)` | Record the session's scanner profile and rebuild the current revision against it (kind `profile`). Before the first build only the selection is recorded. |
 
 ### Session records
 
 Every build appends DSH plugin records (`ignorable`, so a DSH without this plugin can still read the session):
 
 - `plugin:pulseos/recipe`: the full source of each new recipe version, its parent, a unified diff and the cause.
-- `plugin:pulseos/revision`: revision number, parent, kind (`init` | `param` | `code` | `restore`), cause, author, recipe and parameter hashes, the parameter values, the scanner profile, the pypulseq version, the model hash, a timing summary, the parameter delta, the role diff and the recipe diff.
+- `plugin:pulseos/revision`: revision number, parent, kind (`init` | `param` | `code` | `restore` | `profile`), cause, author, recipe and parameter hashes, the parameter values, the scanner profile, the pypulseq version, the model hash, a timing summary, the parameter delta, the role diff and the recipe diff.
 - `plugin:pulseos/build-failed`: a build that produced no revision, with the error and the recipe line.
+- `plugin:pulseos/profile`: the session selected a scanner profile `{ id, author }`. Every later build of the session, including chat-driven ones, uses it. Rebuilding a stored model that went missing uses the profile recorded on that revision.
 
-The current recipe and parameters are always those of the latest revision. A failed build changes neither. Revisions are never rewritten; restoring an old revision creates a new one.
+The current recipe and parameters are always those of the latest revision. A failed build changes neither. A profile selection stays in force even when the rebuild against it fails (for example because the recipe exceeds the new gradient limits). The next change through chat then builds against the selected scanner. Revisions are never rewritten; restoring an old revision creates a new one.
 
 ### Builds and confinement
 

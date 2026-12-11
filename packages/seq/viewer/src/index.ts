@@ -1,6 +1,7 @@
 /**
  * Host face of the sequence viewer: read-only HTTP routes the browser viewer loads revisions,
- * models, recipes and `.seq` files from, plus one build route for the viewer's empty state.
+ * models, recipes and `.seq` files from, plus a build route for the viewer's empty state and a
+ * route that selects the session's scanner profile.
  * Routes act on live sessions only (`ctx.sessions.get`); the browser reaches them through the
  * authenticated DSH connection.
  * @module @pulseos/seq-viewer
@@ -9,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@pulseos/seq-service'
-import { BUILD_PATH, MODEL_PATH, RECIPE_PATH, SEQ_PATH, STATE_PATH, type ViewerState } from './routes.ts'
+import { BUILD_PATH, MODEL_PATH, PROFILE_PATH, RECIPE_PATH, SEQ_PATH, STATE_PATH, type ViewerState } from './routes.ts'
 
 export * from './routes.ts'
 
@@ -65,10 +66,18 @@ export function apply(ctx: Context): void {
     const session = sessionOf(url)
     if (session instanceof Response) return session
     const state = seq.state(session)
-    const profile = ctx.scannerProfile.profile
+    const id = seq.profileId(session)
+    let profile: ViewerState['profile']
+    try {
+      const loaded = ctx.scannerProfile.get(id)
+      profile = { id, title: loaded.title, limits: { ...loaded.limits } }
+    } catch {
+      // The selected file was removed or broken; the next build reports the error.
+      profile = { id, title: `${id} (unavailable)`, limits: {} }
+    }
+    const profiles = ctx.scannerProfile.list().map(p => ({ id: p.id, title: p.title, b0_T: p.limits.b0_T }))
     const body: ViewerState = {
-      revisions: state.revisions, lastFailure: state.lastFailure, building: seq.isBuilding(session),
-      profile: { id: profile.id, title: profile.title, limits: { ...profile.limits } },
+      revisions: state.revisions, lastFailure: state.lastFailure, building: seq.isBuilding(session), profile, profiles,
     }
     return json(body)
   })
@@ -112,6 +121,21 @@ export function apply(ctx: Context): void {
     if (session instanceof Response) return session
     if (seq.current(session) !== undefined) return problem(409, 'this session already has a sequence; change it through chat')
     const outcome = await seq.build(session, { cause: 'initial build from the viewer', author: 'user' })
+    return outcome.ok ? json({ ok: true, rev: outcome.revision.rev }) : json({ ok: false, error: outcome.error }, 422)
+  }, ['POST'])
+
+  route(PROFILE_PATH, async (url) => {
+    const session = sessionOf(url)
+    if (session instanceof Response) return session
+    const id = url.searchParams.get('id')
+    if (id === null || id === '') return problem(400, 'id is required')
+    try {
+      ctx.scannerProfile.get(id)
+    } catch (error) {
+      return problem(404, error instanceof Error ? error.message : String(error))
+    }
+    const outcome = await seq.selectProfile(session, id, 'user')
+    if (outcome === null) return json({ ok: true, rev: null })
     return outcome.ok ? json({ ok: true, rev: outcome.revision.rev }) : json({ ok: false, error: outcome.error }, 422)
   }, ['POST'])
 }

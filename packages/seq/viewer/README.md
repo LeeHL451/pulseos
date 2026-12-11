@@ -17,6 +17,9 @@ All routes take `sessionId`; `rev` defaults to the latest revision. The browser 
 | `GET /api/pulseos.recipe?rev=` | recipe source |
 | `GET /api/pulseos.seq?rev=` | the `.seq` file as a download |
 | `POST /api/pulseos.build` | the empty state's "Build gre2d with defaults"; refused once a sequence exists, because later changes go through chat |
+| `POST /api/pulseos.profile?id=` | select the session's scanner profile and rebuild the current revision against it |
+
+`GET /api/pulseos.state` reports the session's selected profile (`profile`) and every valid profile in the profile directory (`profiles`).
 
 ## Browser
 
@@ -33,12 +36,12 @@ The viewer is a right-sidebar page type, `pulseos-sequence`.
   - revision picker (newest first, with kind, cause and timing); an older revision is shown read-only with a "Back to latest" banner;
   - Fit all, 1 TR, 2 TR, Selected;
   - TR stepping;
-  - scanner-profile badge (the limits are in its tooltip);
+  - scanner-profile drop-down: lists every profile in `profiles/scanner/` (id and B0). Choosing one records it for the session and rebuilds the current revision against it as a new `profile` revision; before the first build it sets the scanner that build uses. The limits are in its tooltip. When the shown revision was built for another profile, the control gets an amber border and the tooltip names that profile. It is disabled while a build runs;
   - timing counter, which cycles through violations;
   - `.seq` export.
 - **Overview strip:** the whole sequence with alternating repetition shading, RF positions and a draggable viewport brush.
 - **Tracks** in the default order RF |B1|, RF phase (collapsed, expandable), Gz, Gy, Gx, ADC, under a time ruler and a lane of pulseq blocks labelled by role.
-  - The three gradient tracks share one scale, with dashed lines at the scanner profile's ±max gradient.
+  - The three gradient tracks share one scale, with dashed lines at ±max gradient of the profile the shown revision was built for.
   - TE and TR markers are drawn and can be selected (`gre2d:param.TE`).
   - Tracks can be hidden.
   - A cursor readout shows t and every channel's value.

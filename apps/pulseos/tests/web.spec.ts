@@ -3,12 +3,12 @@
  * model, and Chromium. Covers: the viewer opens when the first revision lands, click-to-select with
  * the inspector, "Reference in chat" into the composer, the sent chip, chip hover, the live
  * re-render on a new revision (chip turns "changed"), highlighted assistant references,
- * following DSH's light and dark theme live, and chat navigation ("go to ky = 0 block" ->
- * seq_show selects and frames that block).
+ * following DSH's light and dark theme live, chat navigation ("go to ky = 0 block" ->
+ * seq_show selects and frames that block), and selecting the scanner profile from the toolbar.
  * Set PULSEOS_SCREENSHOTS=<dir> to keep screenshots.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -43,10 +43,20 @@ describe.skipIf(executablePath === undefined)('sequence viewer in dsh web', () =
       { text: 'This is the k-space centre line.' },
     ])
     scratch = mkdtempSync(join(tmpdir(), 'pulseos-web-'))
+    // A profile directory with the generic profile and a stronger 7 T scanner to switch to.
+    const profiles = join(scratch, 'profiles')
+    mkdirSync(profiles)
+    const generic = JSON.parse(readFileSync(join(repo, 'profiles/scanner/generic.json'), 'utf8')) as { limits: Record<string, number> }
+    writeFileSync(join(profiles, 'generic.json'), JSON.stringify(generic))
+    writeFileSync(join(profiles, 'test-7t.json'), JSON.stringify({
+      ...generic, id: 'test-7t', title: 'Test 7 T', description: 'Test profile',
+      limits: { ...generic.limits, b0_T: 7, max_grad_mT_per_m: 70, max_slew_T_per_m_per_s: 200 },
+    }))
     const overlay = join(scratch, 'test.patch.yml')
     // documentsDirectory: the default Workspace otherwise depends on the host's Documents lookup,
     // which fails on CI runners and leaves the start page without a composer.
     writeFileSync(overlay, `- id: pulseos-seq-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    confine: ${confine}\n`
+      + `- id: pulseos-scanner-profile\n  config:\n    directory: ${JSON.stringify(profiles)}\n`
       + `- id: workspace-controller\n  config:\n    documentsDirectory: ${JSON.stringify(join(scratch, 'Documents'))}\n`)
     child = spawn(process.execPath, [join(repo, 'scripts/dsh.mjs'), 'web', '--patch', overlay, '--no-open', '--host', '127.0.0.1', '--port', '0'], {
       env: { ...process.env, DSH_HOME: join(scratch, 'home'), DEEPSEEK_BASE_URL: llm.url, DEEPSEEK_API_KEY: 'mock-key' },
@@ -85,8 +95,8 @@ describe.skipIf(executablePath === undefined)('sequence viewer in dsh web', () =
     await page.keyboard.press('Enter')
     const viewer = page.locator('[data-pulseos-viewer] canvas[role="img"]')
     await viewer.waitFor({ timeout: 60_000 })
-    await expect.poll(() => page.locator('[data-pulseos-viewer] select').inputValue(), { timeout: 30_000 }).toBe('latest')
-    await expect.poll(async () => (await page.locator('[data-pulseos-viewer] select option').first().textContent()) ?? '', { timeout: 30_000 }).toBe('latest (r1)')
+    await expect.poll(() => page.locator('[data-pulseos-viewer] select[aria-label="Revision"]').inputValue(), { timeout: 30_000 }).toBe('latest')
+    await expect.poll(async () => (await page.locator('[data-pulseos-viewer] select[aria-label="Revision"] option').first().textContent()) ?? '', { timeout: 30_000 }).toBe('latest (r1)')
     await page.locator('[data-pulseos-viewer]').getByText('timing 0').waitFor({ state: 'visible', timeout: 15_000 })
     await shot('1-viewer')
   }, 120_000)
@@ -117,7 +127,7 @@ describe.skipIf(executablePath === undefined)('sequence viewer in dsh web', () =
   }, 60_000)
 
   it('re-renders live on the new revision and marks the chip changed', async () => {
-    await expect.poll(async () => (await page.locator('[data-pulseos-viewer] select option').first().textContent()) ?? '', { timeout: 60_000 }).toBe('latest (r2)')
+    await expect.poll(async () => (await page.locator('[data-pulseos-viewer] select[aria-label="Revision"] option').first().textContent()) ?? '', { timeout: 60_000 }).toBe('latest (r2)')
     const chip = page.locator('[data-pulseos-chip="gre2d:excitation.rf"]').first()
     await expect.poll(async () => (await chip.getAttribute('aria-label')) ?? '', { timeout: 30_000 }).toContain('changed since r1')
     await chip.hover()
@@ -175,4 +185,22 @@ describe.skipIf(executablePath === undefined)('sequence viewer in dsh web', () =
     expect(result.text).toContain('The viewer shows [[gre2d:readout@slice=0,line=32]] at r2: ky = 0 (slice=0,line=32)')
     await shot('7-navigate-ky0')
   }, 90_000)
+
+  it('switches the scanner profile from the toolbar and rebuilds against it', async () => {
+    const picker = page.locator('[data-pulseos-viewer] select[aria-label="Scanner profile"]')
+    expect(await picker.inputValue()).toBe('generic')
+    expect(await picker.locator('option').allTextContents()).toEqual(['generic · 3 T', 'test-7t · 7 T'])
+    await picker.selectOption('test-7t')
+    const latest = page.locator('[data-pulseos-viewer] select[aria-label="Revision"] option')
+    await expect.poll(async () => (await latest.first().textContent()) ?? '', { timeout: 60_000 }).toBe('latest (r3)')
+    expect(await latest.nth(1).textContent()).toMatch(/^r3 · profile · scanner profile test-7t · /)
+    await expect.poll(() => picker.inputValue(), { timeout: 15_000 }).toBe('test-7t')
+    expect(await picker.isEnabled()).toBe(true)
+    // r2 was built for generic: showing it marks the picker and names r2's profile in the tooltip.
+    await page.locator('[data-pulseos-viewer] select[aria-label="Revision"]').selectOption('2')
+    const label = page.locator('[data-pulseos-viewer] label:has(select[aria-label="Scanner profile"])')
+    await expect.poll(async () => (await label.getAttribute('title')) ?? '', { timeout: 15_000 }).toContain('r2 was built for generic')
+    await shot('8-profile-picker')
+    await page.getByRole('button', { name: /Back to latest/ }).click()
+  }, 120_000)
 })

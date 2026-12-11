@@ -37,7 +37,7 @@ describe('ModelStore', () => {
 const record = (type: string, data: unknown, seq: number) => ({ type, data, seq, time: 0, ignorable: true }) as unknown as SessionEvent
 
 describe('applyRecord', () => {
-  const empty: SequenceState = { recipes: {}, revisions: [], lastFailure: null }
+  const empty: SequenceState = { recipes: {}, revisions: [], lastFailure: null, profileId: null }
 
   it('folds recipe, revision and failure records and ignores other events', () => {
     let state = applyRecord(empty, record('plugin:pulseos/recipe', { recipeHash: 'h1', source: 'x' }, 1))
@@ -49,5 +49,14 @@ describe('applyRecord', () => {
     const unrelated = { type: 'turn/start', data: {}, seq: 4, time: 0 } as unknown as SessionEvent
     expect(applyRecord(state, unrelated)).toBe(state)
     expect(applyRecord(state, { ...record('plugin:other/x', {}, 5) })).toBe(state)
+  })
+
+  it('folds profile selections; the latest one wins', () => {
+    let state = applyRecord(empty, record('plugin:pulseos/profile', { id: 'Prisma-XR_128Rx_MNO', author: 'user' }, 1))
+    expect(state.profileId).toBe('Prisma-XR_128Rx_MNO')
+    state = applyRecord(state, record('plugin:pulseos/revision', { rev: 1 } as RevisionRecord, 2))
+    state = applyRecord(state, record('plugin:pulseos/profile', { id: 'generic', author: 'user' }, 3))
+    expect(state.profileId).toBe('generic')
+    expect(state.revisions.map(r => r.rev)).toEqual([1])
   })
 })

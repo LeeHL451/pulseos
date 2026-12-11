@@ -31,6 +31,7 @@
 a.chipBox, button.chipBox { cursor: pointer; }
 a.chipBox:hover, button.chipBox:hover { color: var(--text); border-color: var(--muted); }
 .chipBox.bad { color: var(--bad); border-color: var(--bad); }
+.chipBox.stale { border-color: var(--chg); }
 .select { background: transparent; color: var(--text); border: none; font: 12px var(--mono); max-width: 220px; }
 .select option { background: var(--panel); color: var(--text); }
 .kindTag { padding: 0 5px; border: 1px solid var(--line2); border-radius: 4px; font: 11px var(--mono); color: var(--muted); }

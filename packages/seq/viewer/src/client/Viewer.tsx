@@ -157,11 +157,7 @@ function Toolbar({ snap, store, shown, latest }: { snap: ViewerSnapshot; store: 
       <button type="button" className={styles.plain} aria-label="Previous TR" title="Previous repetition ( [ )" onClick={() => { step(-1) }}>‹ TR</button>
       <button type="button" className={styles.plain} aria-label="Next TR" title="Next repetition ( ] )" onClick={() => { step(1) }}>TR ›</button>
       <span className={styles.spacer} />
-      {snap.state !== null && (
-        <span className={styles.chipBox} title={Object.entries(limits).map(([k, v]) => `${k} = ${v}`).join('\n')}>
-          {snap.state.profile.id} · {limits.b0_T ?? '?'} T
-        </span>
-      )}
+      {snap.state !== null && <ProfilePicker snap={snap} store={store} shown={shown} limits={limits} />}
       <button
         type="button"
         className={`${styles.chipBox} ${errors.length > 0 ? styles.bad : ''}`}
@@ -178,6 +174,37 @@ function Toolbar({ snap, store, shown, latest }: { snap: ViewerSnapshot; store: 
       </button>
       {shown !== null && <a className={styles.chipBox} href={store.seqUrl(shown.rev)} download>⤓ .seq</a>}
     </div>
+  )
+}
+
+/** Scanner-profile drop-down: the profile whose limits build this session's sequences. */
+function ProfilePicker({ snap, store, shown, limits }: { snap: ViewerSnapshot; store: ViewerStore; shown: RevisionRecord | null; limits: Record<string, number> }) {
+  const state = snap.state!
+  const selected = state.profile
+  const options = state.profiles.some(p => p.id === selected.id)
+    ? state.profiles
+    : [{ id: selected.id, title: selected.title, b0_T: limits.b0_T ?? Number.NaN }, ...state.profiles]
+  const stale = shown !== null && shown.profile.id !== selected.id
+  const title = [
+    selected.title,
+    ...Object.entries(limits).map(([k, v]) => `${k} = ${v}`),
+    ...(stale ? [`r${shown.rev} was built for ${shown.profile.id}`] : []),
+  ].join('\n')
+  return (
+    <label className={`${styles.chipBox} ${stale ? styles.stale : ''}`} title={title}>
+      scanner
+      <select
+        className={styles.select}
+        aria-label="Scanner profile"
+        value={selected.id}
+        disabled={state.building || snap.status !== 'ready'}
+        onChange={(event) => { void store.selectProfile(event.target.value) }}
+      >
+        {options.map(p => (
+          <option key={p.id} value={p.id} title={p.title}>{Number.isFinite(p.b0_T) ? `${p.id} · ${p.b0_T} T` : p.id}</option>
+        ))}
+      </select>
+    </label>
   )
 }
 
@@ -224,7 +251,7 @@ function Workspace({ snap, store, actions, palette, model, view, shown }: Worksp
   if (pulseStart.current.pulse !== snap.pulse) pulseStart.current = { pulse: snap.pulse, at: performance.now() }
   const rows: Row[] = useMemo(() => layoutRows(plotSize.height, snap.phaseOpen, snap.hidden), [plotSize.height, snap.phaseOpen, snap.hidden])
   const errorIds = useMemo(() => new Set(model.timing.errors.flatMap(e => e.ids)), [model])
-  const gradLimit = snap.state?.profile.limits.max_grad_mT_per_m ?? 0
+  const gradLimit = model.profile.limits.max_grad_mT_per_m ?? 0
   const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
   // Animation clock for the chat-highlight pulse and the live-update flash.

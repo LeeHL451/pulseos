@@ -9,6 +9,7 @@ import type { ParamChange, RoleDiff } from './resolve.ts'
 export const RECIPE_RECORD = 'plugin:pulseos/recipe'
 export const REVISION_RECORD = 'plugin:pulseos/revision'
 export const BUILD_FAILED_RECORD = 'plugin:pulseos/build-failed'
+export const PROFILE_RECORD = 'plugin:pulseos/profile'
 
 /** Who asked for a build. */
 export type Author = 'model' | 'user'
@@ -29,9 +30,17 @@ export interface RecipeRecord {
 
 /**
  * `init`: first build in the session. `param`: parameters changed. `code`: the recipe changed.
- * `restore`: an older revision's recipe and parameters were built again.
+ * `restore`: an older revision's recipe and parameters were built again. `profile`: the same
+ * recipe and parameters were built against another scanner profile.
  */
-export type RevisionKind = 'init' | 'param' | 'code' | 'restore'
+export type RevisionKind = 'init' | 'param' | 'code' | 'restore' | 'profile'
+
+/** The session selected a scanner profile; later builds of the session use it. */
+export interface ProfileRecord {
+  /** Profile id: the file name without `.json`. */
+  id: string
+  author: Author
+}
 
 /** One successful build. Revisions are numbered 1, 2, ... per session and never rewritten. */
 export interface RevisionRecord {
