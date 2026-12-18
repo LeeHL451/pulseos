@@ -22,8 +22,8 @@ import type {} from '@pulseos/seq-service'
 import { BUNDLED_LIBRARY_DIRECTORY, hashParams, listSets, loadLibrary, ParamSetError, resolveParams, type Library, type ParamSetInfo } from '@pulseos/sim-library'
 import {
   ENGINE_ERROR_PREFIX, isPartInfo, isResultKey, partByteLength, SIM_FAILED_RECORD, SIM_PROTOCOL, SIM_RUN_RECORD,
-  type EngineState, type PartInfo, type RunParams, type SimAuthor, type SimJob, type SimFailedRecord, type SimFailureKind,
-  type SimParams, type SimPart, type SimRunRecord, type SimSettings, type SimulateReply,
+  type EngineState, type PartInfo, type PhantomInfo, type RunParams, type SimAuthor, type SimJob, type SimFailedRecord, type SimFailureKind,
+  type SimParams, type SimPart, type SimRunRecord, type SimSettings, type SimulateReply, type SliceOrientation,
 } from '@pulseos/sim-protocol'
 import { EngineConnection, EngineToolError, EngineUnavailableError } from './engine.ts'
 import { engineSetupSteps, librarySyncStep, runSetup, type SetupProgress } from './provision.ts'
@@ -86,6 +86,18 @@ export class SimRequestError extends Error {
 /** A stored result is missing or does not match its key. */
 export class ResultUnavailableError extends Error {
   override name = 'ResultUnavailableError'
+}
+
+/** A stored phantom scout: where to read it, and what the page needs to place slices on it. */
+export interface PhantomScout {
+  engine: string
+  phantom: PhantomInfo
+  /** `sha256:<hex>`; read the `scout` part with {@link PulseSimService.part}. */
+  resultKey: string
+  /** `[nz, ny, nx]`. */
+  shape: number[]
+  /** Default slice position per orientation, mm from the phantom centre. */
+  centres: Record<SliceOrientation, number>
 }
 
 /** Service configuration. */
@@ -280,6 +292,40 @@ export class PulseSimService extends Service {
     const connection = this.connection(engine)
     await connection.connect()
     return this.engines().find(e => e.id === engine)!
+  }
+
+  /**
+   * The scout of a 3D phantom, to plan slices on: stored once per engine version and phantom content.
+   * @param engine - engine ID; default engine when omitted.
+   * @param phantom - phantom ID; the engine's default when omitted.
+   * @returns where the scout is stored.
+   * @throws SimRequestError for an unknown engine or phantom, ResultUnavailableError when the engine has no scout of it.
+   */
+  async scout(engine = this.config.defaultEngine, phantom = this.defaultPhantom(engine)): Promise<PhantomScout> {
+    const connection = this.connection(engine)
+    const live = await connection.connect()
+    const info = live.phantoms.find(p => p.id === phantom)
+    if (info === undefined) throw new SimRequestError(`the ${engine} engine has no phantom "${phantom}"; phantoms: ${live.phantoms.map(p => p.id).join(', ')}`)
+    if (!(info.dims[2] > 1)) throw new ResultUnavailableError(`phantom "${phantom}" is one slice; there is no volume to plan on`)
+    const key = sha256Hex(JSON.stringify({ protocol: SIM_PROTOCOL, scout: true, engine: live.info.engine, engineVersion: live.info.engineVersion, phantom: info.hash }))
+    const found = (meta: { parts?: { scout?: PartInfo }; centres?: Record<SliceOrientation, number> }): PhantomScout | undefined =>
+      isPartInfo(meta.parts?.scout) && meta.centres !== undefined ? { engine, phantom: info, resultKey: `sha256:${key}`, shape: meta.parts.scout.shape, centres: meta.centres } : undefined
+    try {
+      const cached = found(JSON.parse(await readFile(join(this.resultDir, key, 'meta.json'), 'utf8')))
+      if (cached !== undefined) return cached
+    } catch {
+      // Not stored yet: ask the engine.
+    }
+    await mkdir(this.resultDir, { recursive: true })
+    let reply
+    try {
+      reply = await connection.scout({ phantom, resultKey: key }, this.config.connectTimeoutMs)
+    } catch (error) {
+      if (error instanceof EngineToolError) throw new ResultUnavailableError(`the ${engine} engine has no scout of "${phantom}": ${error.message}`, { cause: error })
+      throw error
+    }
+    if (reply === undefined) throw new ResultUnavailableError(`the ${engine} engine does not offer phantom scouts`)
+    return { engine, phantom: info, resultKey: `sha256:${key}`, shape: reply.parts.scout.shape, centres: reply.centres }
   }
 
   /**

@@ -75,3 +75,21 @@ span.chg.dot, .dot.chg { background: var(--chg); }
 .tissueBar { display: block; height: 6px; border-radius: 3px; background: var(--bar); min-width: 1px; }
 .footer { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 10px; border-top: 1px solid var(--line); margin-top: 6px; color: var(--faint); font: 11px var(--mono); }
 .toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 12px; border-radius: var(--r); background: var(--panel2); border: 1px solid var(--line2); font-size: 12px; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
+.ortho { flex: 1; min-height: 240px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 4px; padding: 4px; }
+.orthoSingle { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+.orthoPane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--line2); border-top-width: 2px; border-radius: var(--r); overflow: hidden; background: #000; }
+.orthoTitle { white-space: nowrap; display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px; background: var(--panel); font: 11px var(--mono); user-select: none; cursor: default; }
+.orthoCanvas { position: relative; flex: 1; min-height: 0; }
+.orthoCanvas canvas { display: block; position: absolute; inset: 0; touch-action: none; }
+.orthoInfo { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--panel); font-size: 12px; overflow: auto; min-height: 0; }
+.hint { margin-top: auto; color: var(--faint); font-size: 11px; }
+.iconButton { border: none; background: none; color: var(--muted) !important; cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1; }
+.iconButton:hover { color: var(--text) !important; }
+.modeSwitch { margin-left: 2px; }
+.narrow { width: 52px; }
+.planSummary { font: 12px var(--mono); color: var(--text); }
+.paneZoom { display: inline-flex; gap: 2px; align-items: center; }
+.paneZoom button { min-width: 20px; height: 20px; }
+.paneZoom button:disabled { opacity: .45; cursor: default; }
+.orthoTitle .muted { overflow: hidden; text-overflow: ellipsis; }
+.resetWindow { position: absolute; right: 8px; bottom: 8px; padding: 4px 8px; border-radius: var(--r); border: 1px solid var(--line2); background: var(--panel); cursor: pointer; }

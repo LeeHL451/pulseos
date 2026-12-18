@@ -1,7 +1,7 @@
 /** Pixel mapping and signal envelopes of the Simulation page. */
 import { describe, expect, it } from 'vitest'
 import { busiestSlice, cestMap, fitAspect, linePeak, mtrAsym, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, voxelAtPoint, voxelSpectrum, type TissueSpectra } from '../src/client/draw.ts'
-import { exchangeNote, isVolume, paramChoices, phantomChoices, shownRun, slicePicks, targetRev, type PartArray, type SimSnapshot } from '../src/client/store.ts'
+import { exchangeNote, isVolume, NO_SLICE, paramChoices, phantomChoices, shownRun, slicePicks, targetRev, type PartArray, type SimSnapshot } from '../src/client/store.ts'
 import type { SimPanelState } from '../src/routes.ts'
 
 const array = (values: [number, number][], rows: number, cols: number): PartArray => ({ rows, cols, data: new Float32Array(values.flat()) })
@@ -232,8 +232,9 @@ const info = (dims: [number, number, number]) => ({ id: 'p', dims }) as Paramete
 
 describe('slice picks', () => {
   it('re-run a record with the settings it had, and with none when it had none', () => {
-    expect(slicePicks({ slice: -3.5, orientation: 'coronal', fov: 120, noise: 0.1 })).toEqual({ slice: -3.5, orientation: 'coronal', fov: 120 })
-    expect(slicePicks({})).toEqual({ slice: null, orientation: null, fov: null })
+    expect(slicePicks({ slice: -3.5, orientation: 'coronal', fov: 120, noise: 0.1 })).toEqual({ slice: -3.5, orientation: 'coronal', fov: [120, 120], offset: null, slices: null, spacing: null })
+    expect(slicePicks({ fov: [120, 90], offset: [4, -2], slices: 3, spacing: 5 })).toEqual({ slice: null, orientation: null, fov: [120, 90], offset: [4, -2], slices: 3, spacing: 5 })
+    expect(slicePicks({})).toEqual(NO_SLICE)
   })
 
   it('are offered only for a phantom the engine lists with more than one slice', () => {

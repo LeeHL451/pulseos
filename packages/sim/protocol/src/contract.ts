@@ -17,8 +17,11 @@ export const SIM_PROTOCOL = 'pulseos.sim/1'
  */
 export const ENGINE_ERROR_PREFIX = 'engine error:'
 
-/** Tool names of the contract. */
-export const SIM_TOOLS = { info: 'engine_info', phantoms: 'list_phantoms', simulate: 'simulate' } as const
+/**
+ * Tool names of the contract. `phantom_scout` is optional: an engine without it offers no picture to plan slices on,
+ * and the page falls back to typed slice settings.
+ */
+export const SIM_TOOLS = { info: 'engine_info', phantoms: 'list_phantoms', simulate: 'simulate', scout: 'phantom_scout' } as const
 
 /** `engine_info` result. */
 export interface EngineInfo {
@@ -67,17 +70,26 @@ export interface SimSettings {
   b1?: boolean
   /**
    * 2D sequence on a 3D phantom (both engines): position in mm from the phantom's centre along the
-   * slice normal of `orientation`. Default (engine-side): the middle of the brain.
+   * slice normal of `orientation`, the centre of the slice stack. Default (engine-side): the middle of the brain.
    */
   slice?: number
   /** Slice orientation; default axial. See {@link SLICE_ORIENTATIONS} for the axes. */
   orientation?: SliceOrientation
   /**
-   * Side in mm of the centred square in-plane region of the phantom that is simulated; > 0. Default
+   * In-plane region of the phantom that is simulated, in mm: one number for a square, or `[u, v]`; > 0. Default
    * the whole phantom; engines clamp it to the phantom extent.
    */
-  fov?: number
+  fov?: number | [number, number]
+  /** Centre of that region, `[u, v]` mm from the phantom centre; default `[0, 0]`. Engines move a region that would leave the phantom back inside. */
+  offset?: [number, number]
+  /** Number of slices, 1 to {@link MAX_SLICES}; default 1. Each slice is simulated on its own (a 2D sequence acquires one slice). */
+  slices?: number
+  /** Distance in mm between slice centres; default the phantom's voxel size along the normal (contiguous slices). */
+  spacing?: number
 }
+
+/** Most slices one simulation takes. */
+export const MAX_SLICES = 64
 
 /** Slice orientations, in the order a picker lists them. */
 export const SLICE_ORIENTATION_IDS = ['axial', 'coronal', 'sagittal'] as const
@@ -96,12 +108,21 @@ export const SLICE_ORIENTATIONS: Record<SliceOrientation, { normal: PhantomAxis;
   sagittal: { normal: 0, inPlane: [1, 2] },
 }
 
-/** Raw `slice`, `orientation` and `fov` values as they arrive from a query string, a tool call or an engine request. */
+/** Raw slice settings as they arrive from a query string (pairs as `u,v`), a tool call or an engine request. */
 export interface RawSliceSettings {
   slice?: unknown
   orientation?: unknown
   fov?: unknown
+  offset?: unknown
+  slices?: unknown
+  spacing?: unknown
 }
+
+/** The settings that place the simulated slices in a 3D phantom. */
+export type SliceSettings = Pick<SimSettings, 'slice' | 'orientation' | 'fov' | 'offset' | 'slices' | 'spacing'>
+
+/** Keys of {@link SliceSettings}. */
+export const SLICE_SETTING_KEYS = ['slice', 'orientation', 'fov', 'offset', 'slices', 'spacing'] as const
 
 const blank = (value: unknown): boolean => value === undefined || value === null || value === ''
 
@@ -111,15 +132,24 @@ function finiteNumber(name: string, value: unknown): number {
   return n
 }
 
+/** A pair `[u, v]` given as an array or as `u,v` text; with `scalar`, one number `n` is `[n, n]`. */
+function numberPair(name: string, value: unknown, scalar: boolean): [number, number] {
+  const items = Array.isArray(value) ? value : typeof value === 'string' && value.includes(',') ? value.split(',') : scalar ? [value, value] : undefined
+  if (items === undefined || items.length !== 2) throw new Error(`${name} must be ${scalar ? 'a number or ' : ''}a pair u,v of numbers in mm, got ${JSON.stringify(value)}`)
+  return [finiteNumber(name, items[0]), finiteNumber(name, items[1])]
+}
+
 /**
- * The only validator of the three slice settings. Blank values (undefined, null, empty string) mean
- * "engine default" and are left out of the result.
- * @param raw - the raw values; numbers or numeric strings for `slice` and `fov`.
+ * The only validator of the slice settings. Blank values (undefined, null, empty string) mean
+ * "engine default" and are left out of the result, as are values equal to the default (`offset` 0,0 and
+ * `slices` 1, with `spacing`, which only applies to several slices), so equal requests hash equally. A square
+ * `fov` is one number.
+ * @param raw - the raw values; numbers or numeric strings, and pairs as arrays or `u,v` strings.
  * @returns the settings that were given.
  * @throws Error naming the first bad value.
  */
-export function parseSliceSettings(raw: RawSliceSettings): Pick<SimSettings, 'slice' | 'orientation' | 'fov'> {
-  const out: Pick<SimSettings, 'slice' | 'orientation' | 'fov'> = {}
+export function parseSliceSettings(raw: RawSliceSettings): SliceSettings {
+  const out: SliceSettings = {}
   if (!blank(raw.slice)) out.slice = finiteNumber('slice', raw.slice)
   if (!blank(raw.orientation)) {
     const orientation = SLICE_ORIENTATION_IDS.find(id => id === raw.orientation)
@@ -127,22 +157,49 @@ export function parseSliceSettings(raw: RawSliceSettings): Pick<SimSettings, 'sl
     out.orientation = orientation
   }
   if (!blank(raw.fov)) {
-    const fov = finiteNumber('fov', raw.fov)
-    if (!(fov > 0)) throw new Error(`fov must be greater than 0 mm, got ${fov}`)
-    out.fov = fov
+    const [u, v] = numberPair('fov', raw.fov, true)
+    if (!(u > 0 && v > 0)) throw new Error(`fov must be greater than 0 mm, got ${u === v ? u : `${u},${v}`}`)
+    out.fov = u === v ? u : [u, v]
+  }
+  if (!blank(raw.offset)) {
+    const offset = numberPair('offset', raw.offset, false)
+    if (offset[0] !== 0 || offset[1] !== 0) out.offset = offset
+  }
+  if (!blank(raw.slices)) {
+    const slices = typeof raw.slices === 'string' ? Number(raw.slices) : raw.slices
+    if (typeof slices !== 'number' || !Number.isInteger(slices) || slices < 1 || slices > MAX_SLICES) throw new Error(`slices must be a whole number from 1 to ${MAX_SLICES}, got ${JSON.stringify(raw.slices)}`)
+    if (slices > 1) out.slices = slices
+  }
+  if (!blank(raw.spacing)) {
+    const spacing = finiteNumber('spacing', raw.spacing)
+    if (!(spacing > 0)) throw new Error(`spacing must be greater than 0 mm, got ${spacing}`)
+    if (out.slices !== undefined) out.spacing = spacing
   }
   return out
 }
 
-/** The slice an engine cut out of a 3D phantom. */
+/**
+ * The in-plane size of a `fov` setting.
+ * @param fov - one number (a square) or `[u, v]`.
+ * @returns `[u, v]` in mm.
+ */
+export const fovPair = (fov: number | [number, number]): [number, number] => (typeof fov === 'number' ? [fov, fov] : fov)
+
+/** The slices an engine cut out of a 3D phantom. */
 export interface AppliedSlice {
   orientation: SliceOrientation
-  /** mm from the phantom centre along the slice normal: the centre of the slab cut. */
+  /** mm from the phantom centre along the slice normal: the centre of the slab cut (of the stack, for several). */
   position: number
-  /** Thickness of the slab in mm. */
+  /** Thickness of each slab in mm. */
   thickness: number
   /** In-plane size in mm along u and v (see {@link SLICE_ORIENTATIONS}). */
   fov: [number, number]
+  /** Centre of the in-plane region, `[u, v]` mm from the phantom centre; absent when it is the centre. */
+  offset?: [number, number]
+  /** Several slices: their number, their centre-to-centre distance in mm, and each slab's centre in increasing order. */
+  slices?: number
+  spacing?: number
+  positions?: number[]
 }
 
 /** One library entry as sent to an engine: the pulseq-cest YAML text, unchanged. */
@@ -173,7 +230,10 @@ export interface SimulateArgs {
   params?: SimParams
 }
 
-/** Names of the stored arrays of an image result. */
+/**
+ * Names of the stored arrays of an image result: `signal` `[adc, samples]`, `kspace` and `image` `[ny, nx]` (row 0 is +y).
+ * A result of several slices (`grid.slices`) has a leading slice axis on each, in order of increasing position.
+ */
 export type ImagePart = 'signal' | 'kspace' | 'image'
 export const IMAGE_PARTS: readonly ImagePart[] = ['image', 'kspace', 'signal']
 /**
@@ -184,8 +244,38 @@ export const IMAGE_PARTS: readonly ImagePart[] = ['image', 'kspace', 'signal']
  * with an applied `slice` (v rows, u columns); tissues in `SpectrumStats.tissues` order. A voxel's Z is sum_t(maps[t] * tissues[t]) / sum_t(maps[t]).
  */
 export type SpectrumPart = 'spectrum' | 'tissues' | 'maps'
-export type SimPart = ImagePart | SpectrumPart
-export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum', 'tissues', 'maps']
+/** The stored array of a `phantom_scout` result: float32 `[nz, ny, nx]`, peak 1. */
+export type ScoutPart = 'scout'
+export type SimPart = ImagePart | SpectrumPart | ScoutPart
+export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum', 'tissues', 'maps', 'scout']
+/** Parts stored as float32; the others are complex64. */
+export const FLOAT_PARTS: ReadonlySet<SimPart> = new Set(['spectrum', 'tissues', 'maps', 'scout'])
+
+/** `phantom_scout` arguments: the phantom, and the result directory name to store the scout under. */
+export interface ScoutArgs { phantom: string; resultKey: string }
+
+/** `phantom_scout` result. */
+export interface ScoutReply {
+  resultKey: string
+  parts: { scout: PartInfo }
+  phantomHash: string
+  /** The slice position an engine uses when a request names none (the middle of the brain), per orientation, mm from the phantom centre. */
+  centres: Record<SliceOrientation, number>
+}
+
+/**
+ * Check a `phantom_scout` reply.
+ * @param value - `structuredContent`.
+ * @returns the reply.
+ * @throws Error naming the first problem.
+ */
+export function parseScoutReply(value: unknown): ScoutReply {
+  if (!isObject(value) || typeof value.resultKey !== 'string' || !isResultKey(value.resultKey)) throw new Error('phantom_scout returned no valid resultKey')
+  if (!isObject(value.parts) || !isPartInfo(value.parts.scout) || value.parts.scout.dtype !== 'float32' || value.parts.scout.shape.length !== 3) throw new Error('phantom_scout returned no float32 [nz, ny, nx] scout part')
+  const centres = value.centres
+  if (!isObject(centres) || !SLICE_ORIENTATION_IDS.every(id => typeof centres[id] === 'number' && Number.isFinite(centres[id]))) throw new Error('phantom_scout returned no centre per orientation')
+  return { resultKey: value.resultKey, parts: { scout: value.parts.scout }, phantomHash: typeof value.phantomHash === 'string' ? value.phantomHash : '', centres: centres as Record<SliceOrientation, number> }
+}
 
 /** Bytes per element of each stored element type. */
 export const DTYPE_BYTES = { complex64: 8, float32: 4 } as const
@@ -196,6 +286,8 @@ export interface PartInfo { file: string; shape: number[]; dtype: PartDtype }
 
 /** Acquisition grid the engine inferred from the ADC trajectory. */
 export interface SimGrid {
+  /** Several slices: their number, the leading axis of every image part. */
+  slices?: number
   nx: number
   ny: number
   /** Field of view in metres (x, y), from the k-space step. */
@@ -290,14 +382,26 @@ export type SimulateReply = ImageReply | SpectrumReply
 
 const mm = (value: number): string => String(Number(value.toPrecision(3)))
 
+const signed = (value: number) => (value > 0 ? `+${mm(value)}` : mm(value))
+
 /**
- * The applied slice in one line, e.g. `axial · +3 mm · FOV 216 × 216 mm`.
+ * The applied slices in one line, e.g. `axial · +3 mm · FOV 216 × 216 mm`, or
+ * `axial · 5 slices × 4 mm at −8 … +8 mm · FOV 120 × 100 mm at +10, −5 mm`.
  * @param slice - what the engine reports.
- * @returns the orientation, the position from the phantom centre and the in-plane size.
+ * @returns the orientation, the position(s) from the phantom centre and the in-plane size (and its centre, when not centred).
  */
 export function describeSlice(slice: AppliedSlice): string {
-  const position = slice.position > 0 ? `+${mm(slice.position)}` : mm(slice.position)
-  return `${slice.orientation} · ${position} mm · FOV ${mm(slice.fov[0])} × ${mm(slice.fov[1])} mm`
+  let positions = `${signed(slice.position)} mm`
+  const planes = slice.positions
+  if (planes && planes.length > 1) {
+    const spacing = slice.spacing ?? slice.thickness
+    const regular = planes.every((p, i) => i === 0 || Math.abs(p - planes[i - 1]! - spacing) < 0.002)
+    const span = `${signed(planes[0]!)} … ${signed(planes.at(-1)!)} mm`
+    positions = regular ? `${planes.length} slices × ${mm(spacing)} mm at ${span}`
+      : `${planes.length} slices at ${planes.length <= 8 ? planes.map(signed).join(', ') + ' mm' : span + ' (voxel-rounded)'}`
+  }
+  const offset = slice.offset === undefined || slice.offset.every(v => v === 0) ? '' : ` at ${signed(slice.offset[0])}, ${signed(slice.offset[1])} mm`
+  return `${slice.orientation} · ${positions} · FOV ${mm(slice.fov[0])} × ${mm(slice.fov[1])} mm${offset}`
 }
 
 const HEX64 = /^[0-9a-f]{64}$/
@@ -348,6 +452,19 @@ export function parseSimulateReply(value: unknown): SimulateReply {
   }
   if (value.params !== undefined) parseAppliedParams(value.params)
   if (value.slice !== undefined) parseAppliedSlice(value.slice)
+  const count = (value.slice as AppliedSlice | undefined)?.slices ?? 1
+  if (kind === 'spectrum') {
+    if (count > 1 && (!isPartInfo(parts.maps) || parts.maps.shape[1] !== count)) throw new Error('simulate returned a map stack with the wrong slice count')
+  } else if (isObject(grid) && (count > 1 || grid.slices !== undefined)) {
+    if (count < 2 || grid.slices !== count) throw new Error('simulate returned an image grid with the wrong slice count')
+    for (const name of IMAGE_PARTS) {
+      const { shape, dtype } = parts[name] as PartInfo
+      if (dtype !== 'complex64' || shape.length !== 3 || shape[0] !== count ||
+          (name !== 'signal' && (shape[1] !== grid.ny || shape[2] !== grid.nx))) {
+        throw new Error(`simulate returned a ${name} stack that does not match its grid`)
+      }
+    }
+  }
   return {
     warnings: [], timing: {}, device: 'unknown', phantomHash: '',
     ...value,
@@ -360,6 +477,15 @@ function parseAppliedSlice(value: unknown): void {
   if (typeof position !== 'number' || !Number.isFinite(position)) throw new Error('simulate returned a slice without a numeric position')
   if (typeof thickness !== 'number' || !(thickness > 0) || !Number.isFinite(thickness)) throw new Error('simulate returned a slice without a positive thickness')
   if (!Array.isArray(fov) || fov.length !== 2 || !fov.every(n => typeof n === 'number' && n > 0 && Number.isFinite(n))) throw new Error('simulate returned a slice without a positive in-plane fov [u, v]')
+  const { offset, positions, slices, spacing } = value
+  if (slices !== undefined || spacing !== undefined || positions !== undefined) {
+    if (typeof slices !== 'number' || !Number.isInteger(slices) || slices < 2 || slices > MAX_SLICES ||
+        typeof spacing !== 'number' || !Number.isFinite(spacing) || spacing <= 0 || !Array.isArray(positions)) {
+      throw new Error('simulate returned incomplete or invalid slice stack geometry')
+    }
+  }
+  if (offset !== undefined && (!Array.isArray(offset) || offset.length !== 2 || !offset.every(n => typeof n === 'number' && Number.isFinite(n)))) throw new Error('simulate returned a slice with an offset that is not [u, v] in mm')
+  if (positions !== undefined && (!Array.isArray(positions) || positions.length !== value.slices || !positions.every(n => typeof n === 'number' && Number.isFinite(n)))) throw new Error('simulate returned slice positions that do not match their count')
 }
 
 function parseAppliedParams(value: unknown): void {
@@ -443,4 +569,18 @@ export function decodePart(bytes: ArrayBuffer, part: Pick<PartInfo, 'shape' | 'd
   const expected = partByteLength(part)
   if (bytes.byteLength !== expected) throw new Error(`part has ${bytes.byteLength} bytes, expected ${expected}`)
   return new Float32Array(bytes)
+}
+
+const nearest = (x: number) => x - Math.floor(x) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x)
+
+/** Match slab.py's centred crop (same parity as the phantom) and Python's ties-to-even rounding. */
+export function slabCrop(n: number, voxel: number, size: number, offset: number) {
+  const count = Math.min(n, Math.max(n % 2 ? 1 : 2, n - 2 * nearest((n - size / voxel) / 2)))
+  const start = Math.min(n - count, Math.max(0, (n - count) / 2 + nearest(offset / voxel)))
+  return { start, count, offset: (start + count / 2 - n / 2) * voxel, size: count * voxel }
+}
+
+/** Plane containing a requested position. Resolve boundary roundoff as in both engines' cut_slab. */
+export function slabIndex(n: number, voxel: number, position: number): number {
+  return Math.min(n - 1, Math.floor(Math.round((position / voxel + n / 2) * 1e6) / 1e6))
 }

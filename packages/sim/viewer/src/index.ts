@@ -8,9 +8,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@pulseos/seq-service'
-import { parseSliceSettings, SIM_PARTS, type SimPart } from '@pulseos/sim-protocol'
+import { parseSliceSettings, SIM_PARTS, SLICE_SETTING_KEYS, type SimPart } from '@pulseos/sim-protocol'
 import { ResultUnavailableError, SimRequestError } from '@pulseos/sim-service'
-import { SHAPE_HEADER, SIM_CANCEL_PATH, SIM_CONNECT_PATH, SIM_RESULT_PATH, SIM_RUN_PATH, SIM_STATE_PATH, type SimPanelState } from './routes.ts'
+import { SHAPE_HEADER, SIM_CANCEL_PATH, SIM_CONNECT_PATH, SIM_RESULT_PATH, SIM_RUN_PATH, SIM_SCOUT_PATH, SIM_STATE_PATH, type ScoutResponse, type SimPanelState } from './routes.ts'
 
 export * from './routes.ts'
 
@@ -87,7 +87,7 @@ export function apply(ctx: Context): void {
     const rev = url.searchParams.get('rev')
     let settings
     try {
-      settings = parseSliceSettings({ slice: url.searchParams.get('slice'), orientation: url.searchParams.get('orientation'), fov: url.searchParams.get('fov') })
+      settings = parseSliceSettings(Object.fromEntries(SLICE_SETTING_KEYS.map(key => [key, url.searchParams.get(key)])))
     } catch (error) {
       return problem(400, (error as Error).message)
     }
@@ -101,6 +101,12 @@ export function apply(ctx: Context): void {
     void job.done.catch(() => undefined)
     return json({ id: job.id }, 202)
   }, ['POST'])
+
+  route(SIM_SCOUT_PATH, async (url) => {
+    const scout = await sim.scout(url.searchParams.get('engine') || undefined, url.searchParams.get('phantom') || undefined)
+    const body: ScoutResponse = { engine: scout.engine, phantom: scout.phantom.id, dims: scout.phantom.dims, fov: scout.phantom.fov, resultKey: scout.resultKey, centres: scout.centres }
+    return json(body)
+  })
 
   route(SIM_CANCEL_PATH, async (url) => {
     const session = sessionOf(url)

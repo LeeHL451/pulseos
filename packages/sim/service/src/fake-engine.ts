@@ -10,13 +10,15 @@
  * parameter set) over the sequence's `offsets_ppm`, or over -4 to 4 ppm when it defines none.
  *
  * Phantom `brain-cest` is the 3D stand-in for the bmc engine's head (12 x 12 x 4 voxels, 200 x 200 x 80 mm). Like
- * bmc it takes the slice settings `slice`, `orientation` and `fov` (checked by `parseSliceSettings`) and rejects
- * any other setting. A sequence whose `Name` definition contains `3d` (as `gre3d` does) is treated as 3D and gets
- * the whole volume, `maps` as `[T, nz, ny, nx]` and no `slice` in the reply (plus a warning when slice settings were
- * sent). Every other sequence is 2D and gets one slice: the voxel slab holding `slice` (default 0 mm, the phantom
- * centre) along the normal of `orientation`, cut to the centred `fov` square, `maps` as `[T, 1, nv, nu]`, and
- * `slice` in the reply. A position outside the phantom is an input error; a `fov` beyond the phantom is clamped.
- * The reported spectrum is the gm/wm mean over the voxels that were simulated.
+ * bmc it takes the slice settings (`slice`, `orientation`, `fov`, `offset`, `slices`, `spacing`; checked by
+ * `parseSliceSettings`) and rejects any other setting. A sequence whose `Name` definition contains `3d` (as `gre3d`
+ * does) is treated as 3D and gets the whole volume, `maps` as `[T, nz, ny, nx]` and no `slice` in the reply (plus a
+ * warning when slice settings were sent). Every other sequence is 2D and gets one slab per slice: the voxel slab
+ * holding each position (the stack is centred on `slice`, default 0 mm, the phantom centre) along the normal of
+ * `orientation`, cut to the `fov` region around `offset`, `maps` as `[T, S, nv, nu]`, and `slice` in the reply. A
+ * position outside the phantom is an input error; a `fov` beyond the phantom is clamped and a region moved inside.
+ * The reported spectrum is the gm/wm mean over the voxels that were simulated. Its `phantom_scout` stores the
+ * tissue index + 1 of each voxel, scaled to a peak of 1, with every default centre at 0 mm.
  *
  * Run: `node fake-engine.ts --out <dir> [--delay-ms N]`. Test hooks: phantom `broken` fails with
  * an engine error; a `.seq` text without `[ADC]` fails as invalid input.
@@ -28,7 +30,7 @@ import { parseArgs } from 'node:util'
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
-import { parseSliceSettings, SLICE_ORIENTATIONS, type AppliedSlice } from '@pulseos/sim-protocol'
+import { fovPair, parseSliceSettings, slabCrop, slabIndex, SLICE_ORIENTATIONS, SLICE_SETTING_KEYS, type AppliedSlice } from '@pulseos/sim-protocol'
 
 const { values } = parseArgs({ options: { out: { type: 'string' }, 'delay-ms': { type: 'string', default: '2' } } })
 if (values.out === undefined) throw new Error('fake-engine: --out is required')
@@ -54,7 +56,7 @@ function brainTissue(x: number, y: number): number {
 interface BrainCut { shape: [number, number, number]; tissue: Int8Array; slice?: AppliedSlice }
 
 const round3 = (value: number) => Math.round(value * 1e3) / 1e3
-const SLICE_KEYS = ['slice', 'orientation', 'fov']
+const SLICE_KEYS: readonly string[] = SLICE_SETTING_KEYS
 
 /** Whether the sequence is a 3D one: its `Name` definition contains `3d`. */
 const is3d = (seqText: string) => /^Name\s+\S*3d/im.test(seqText)
@@ -68,25 +70,39 @@ function cutBrain(seqText: string, settings: Record<string, unknown>): BrainCut 
   }
   const orientation = given.orientation ?? 'axial'
   const { normal, inPlane: [au, av] } = SLICE_ORIENTATIONS[orientation]
-  const position = given.slice ?? 0
+  const centre = given.slice ?? 0
+  const count = given.slices ?? 1
+  const spacing = given.spacing ?? VOXEL_MM[normal]!
+  const wanted = Array.from({ length: count }, (_, i) => centre + (i - (count - 1) / 2) * spacing)
   const half = BRAIN_EXTENT_MM[normal] / 2
-  if (Math.abs(position) > half) throw new Error(`slice ${position} mm is outside the phantom (+/- ${half} mm along the ${orientation} normal)`)
-  const k = Math.min(BRAIN_DIMS[normal] - 1, Math.floor((position + half) / VOXEL_MM[normal]!))
-  const voxels = (axis: 0 | 1 | 2) => Math.max(1, Math.min(BRAIN_DIMS[axis], Math.round((given.fov ?? Infinity) / VOXEL_MM[axis]!)))
-  const [nu, nv] = [voxels(au), voxels(av)]
-  const [u0, v0] = [Math.floor((BRAIN_DIMS[au] - nu) / 2), Math.floor((BRAIN_DIMS[av] - nv) / 2)]
-  const tissue = new Int8Array(nu * nv)
-  for (let j = 0; j < nv; j++) {
-    for (let i = 0; i < nu; i++) {
-      const at = [0, 0, 0]
-      at[normal] = k
-      at[au] = u0 + i
-      at[av] = v0 + j
-      tissue[j * nu + i] = brainTissue(at[0]!, at[1]!)
+  const outside = wanted.find(p => Math.abs(p) > half)
+  if (outside !== undefined) throw new Error(`slice ${outside} mm is outside the phantom (+/- ${half} mm along the ${orientation} normal)`)
+  const planes = wanted.map(p => slabIndex(BRAIN_DIMS[normal], VOXEL_MM[normal]!, p))
+  if (new Set(planes).size !== count) throw new Error('multiple slices sample the same voxel plane; increase the spacing or move the stack')
+  const [fu, fv] = given.fov === undefined ? [Infinity, Infinity] : fovPair(given.fov)
+  const [ou, ov] = given.offset ?? [0, 0]
+  const { count: nu, start: u0 } = slabCrop(BRAIN_DIMS[au], VOXEL_MM[au]!, fu, ou)
+  const { count: nv, start: v0 } = slabCrop(BRAIN_DIMS[av], VOXEL_MM[av]!, fv, ov)
+  const tissue = new Int8Array(count * nu * nv)
+  planes.forEach((k, s) => {
+    for (let j = 0; j < nv; j++) {
+      for (let i = 0; i < nu; i++) {
+        const at = [0, 0, 0]
+        at[normal] = k
+        at[au] = u0 + i
+        at[av] = v0 + j
+        tissue[(s * nv + j) * nu + i] = brainTissue(at[0]!, at[1]!)
+      }
     }
+  })
+  const centres = planes.map(k => round3((k + 0.5) * VOXEL_MM[normal]! - half))
+  const offset = [round3((u0 + nu / 2 - BRAIN_DIMS[au] / 2) * VOXEL_MM[au]!), round3((v0 + nv / 2 - BRAIN_DIMS[av] / 2) * VOXEL_MM[av]!)] as [number, number]
+  const slice: AppliedSlice = {
+    orientation, position: round3((centres[0]! + centres.at(-1)!) / 2), thickness: round3(VOXEL_MM[normal]!), fov: [round3(nu * VOXEL_MM[au]!), round3(nv * VOXEL_MM[av]!)],
+    ...(offset[0] !== 0 || offset[1] !== 0 ? { offset } : {}),
+    ...(count > 1 ? { slices: count, spacing: round3(spacing), positions: centres } : {}),
   }
-  const slice: AppliedSlice = { orientation, position: round3((k + 0.5) * VOXEL_MM[normal]! - half), thickness: round3(VOXEL_MM[normal]!), fov: [round3(nu * VOXEL_MM[au]!), round3(nv * VOXEL_MM[av]!)] }
-  return { shape: [1, nv, nu], tissue, slice, warnings: [] }
+  return { shape: [count, nv, nu], tissue, slice, warnings: [] }
 }
 
 const PHANTOMS = [
@@ -151,6 +167,23 @@ function createServer(): McpServer {
   server.registerTool('list_phantoms', { description: 'Phantoms.', inputSchema: z.object({}) }, async () => {
     const body = { phantoms: PHANTOMS }
     return { ...text(JSON.stringify(body)), structuredContent: body }
+  })
+  server.registerTool('phantom_scout', {
+    description: 'Fake scout.',
+    inputSchema: z.object({ phantom: z.string(), resultKey: z.string() }),
+  }, async (args): Promise<CallToolResult> => {
+    if (!/^[0-9a-f]{64}$/.test(args.resultKey)) return text('resultKey must be 64 lowercase hex digits', true)
+    if (args.phantom !== 'brain-cest') return text(`phantom "${args.phantom}" is one slice; there is no volume to plan on`, true)
+    const scout = new Float32Array(BRAIN.nz * BRAIN.n * BRAIN.n)
+    for (let k = 0; k < BRAIN.nz; k++) for (let y = 0; y < BRAIN.n; y++) for (let x = 0; x < BRAIN.n; x++) scout[(k * BRAIN.n + y) * BRAIN.n + x] = (brainTissue(x, y) + 1) / 3
+    const reply = { resultKey: args.resultKey, parts: { scout: { file: 'scout.f32', shape: [BRAIN.nz, BRAIN.n, BRAIN.n], dtype: 'float32' } }, phantomHash: 'sha256:fake-brain-cest-1', centres: { axial: 0, coronal: 0, sagittal: 0 } }
+    const target = join(OUT, args.resultKey)
+    const staging = `${target}.${process.pid}.tmp`
+    await mkdir(staging, { recursive: true })
+    await writeFile(join(staging, 'scout.f32'), scout)
+    await writeFile(join(staging, 'meta.json'), JSON.stringify({ protocol: 'pulseos.sim/1', ...reply }))
+    await rename(staging, target).catch(() => undefined)
+    return { ...text(JSON.stringify({ resultKey: args.resultKey })), structuredContent: reply }
   })
   server.registerTool('simulate', {
     description: 'Fake simulation.',

@@ -71,7 +71,7 @@ def test_the_cut_is_not_a_copy_of_the_view() -> None:
 
 def test_a_phantom_that_already_is_one_slice_ignores_the_settings() -> None:
     flat = tubes()
-    cut, applied = cut_phantom(flat, SlicePrescription("coronal", 99.0, 5.0))
+    cut, applied = cut_phantom(flat, SlicePrescription("coronal", 99.0, (5.0, 5.0)))
     assert cut is flat and applied is None
     result = simulate(SEQ, flat, Settings.parse({"slice": 99, "orientation": "sagittal", "fov": 5}), "cpu", lambda d, t: None)
     assert result.slice is None
@@ -138,6 +138,47 @@ def test_the_server_stores_the_slice_in_the_reply_and_meta(tmp_path: Path, monke
     assert json.loads((tmp_path / key("s") / "meta.json").read_text())["slice"] == expected
     assert bad.isError and "orientation must be one of" in bad.content[0].text and "engine error" not in bad.content[0].text
     assert info["engineVersion"].endswith("+mrzero-mcp." + info["version"])
+
+
+def test_a_stack_simulates_each_slice_and_stacks_the_arrays() -> None:
+    progress: list[tuple[int, int]] = []
+    settings = {"resolution": 16, "slice": -10, "slices": 3, "spacing": 20}
+    stack = simulate(SEQ, head(), Settings.parse(settings), "cpu", lambda d, t: progress.append((d, t)))
+    # Wanted at -30, -10 and +10 mm; each slab is the 10 mm voxel holding its position.
+    assert stack.slice == {"orientation": "axial", "position": -5.0, "thickness": 10.0, "fov": [240.0, 200.0],
+                           "slices": 3, "spacing": 20.0, "positions": [-25.0, -5.0, 15.0]}
+    ny, nx = stack.grid["ny"], stack.grid["nx"]
+    assert stack.arrays["image"].shape == stack.arrays["kspace"].shape == (3, ny, nx)
+    assert stack.arrays["signal"].shape == (3, stack.grid["adcCount"], stack.grid["samplesPerAdc"]) and stack.grid["slices"] == 3
+    # Each slice is the single-slice simulation at its own position.
+    for i, position in enumerate((-25, -5, 15)):
+        one = simulate(SEQ, head(), Settings.parse({"resolution": 16, "slice": position}), "cpu", lambda d, t: None)
+        np.testing.assert_allclose(stack.arrays["image"][i], one.arrays["image"], rtol=1e-4, atol=1e-6)
+    assert progress[-1][0] == progress[-1][1] and progress[-1][1] == 3 * stack.stats["repetitions"]
+
+
+def test_an_empty_slice_of_a_stack_is_zero_and_warned_about() -> None:
+    stack = simulate(SEQ, head(), Settings.parse({"resolution": 16, "slice": 30, "slices": 3, "spacing": 20}), "cpu", lambda d, t: None)
+    # Slabs at z planes 7, 9 and 11: the head ends at plane 8.
+    assert np.abs(stack.arrays["image"][2]).max() == 0 and np.abs(stack.arrays["image"][1]).max() == 0 and np.abs(stack.arrays["image"][0]).max() > 0
+    assert "slices 2, 3 of 3 hold no tissue; their images are 0" in stack.warnings
+
+
+def test_the_server_offers_a_scout_of_a_3d_phantom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(os.environ, "MRZERO_PHANTOMS", str(tmp_path / "phantoms"))
+    write_npz(tmp_path / "phantoms")
+
+    async def body(session):
+        return (await session.call_tool("phantom_scout", {"phantom": "brainweb-3d", "resultKey": key("scout")}),
+                await session.call_tool("phantom_scout", {"phantom": "tubes", "resultKey": key("tubes")}))
+
+    scout, flat = anyio.run(_session, tmp_path, body)
+    assert not scout.isError, scout.content
+    reply = scout.structuredContent
+    assert reply["parts"]["scout"]["shape"] == [12, 20, 24] and reply["centres"] == {"axial": -10.0, "coronal": 0.0, "sagittal": 0.0}
+    volume = np.fromfile(tmp_path / key("scout") / "scout.f32", "<f4").reshape(12, 20, 24)
+    assert volume.max() == 1 and volume[4, 10, 12] > volume[4, 4, 5] > 0  # wm brighter than gm, gm brighter than air
+    assert flat.isError and "is one slice" in flat.content[0].text
 
 
 def test_the_slab_module_is_the_same_in_both_engines() -> None:

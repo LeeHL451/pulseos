@@ -1,6 +1,6 @@
 [project]
 name = "mrzero-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "MCP server that simulates Pulseq sequences with MRzero-Core (PDG) for PulseOS"
 license = "AGPL-3.0-only"
 requires-python = ">=3.11,<3.13"

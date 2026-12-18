@@ -16,7 +16,7 @@ export type PixelMode = 'magnitude' | 'phase' | 'log'
  * @param mode - mapping.
  * @returns `rows * cols * 4` bytes.
  */
-export function pixels(array: PartArray, mode: PixelMode): Uint8ClampedArray {
+export function pixels(array: PartArray, mode: PixelMode, [low, high]: [number, number] = [0, 1]): Uint8ClampedArray {
   const n = array.rows * array.cols
   const out = new Uint8ClampedArray(n * 4)
   const mag = new Float32Array(n)
@@ -33,7 +33,8 @@ export function pixels(array: PartArray, mode: PixelMode): Uint8ClampedArray {
     else if (mode === 'magnitude') v = mag[i]! / peak
     else if (mode === 'log') v = Math.log1p(1e4 * mag[i]! / peak) / logScale
     else v = mag[i]! < 0.05 * peak ? 0 : (Math.atan2(array.data[2 * i + 1]!, array.data[2 * i]!) + Math.PI) / (2 * Math.PI)
-    const g = Math.round(v * 255)
+    const masked = peak === 0 || (mode === 'phase' && mag[i]! < 0.05 * peak)
+    const g = masked ? 0 : Math.round((v - low) / (high - low) * 255)
     out[4 * i] = g
     out[4 * i + 1] = g
     out[4 * i + 2] = g
@@ -303,4 +304,37 @@ export function spectrumTrace(spectrum: Spectrum, curve: SpectrumCurve, box: { w
 export function num(value: number): string {
   if (value === 0) return '0'
   return Math.abs(value) >= 1e4 || Math.abs(value) < 1e-2 ? value.toExponential(2) : Number(value.toPrecision(3)).toString()
+}
+
+/**
+ * One slice of a stacked complex part (`[S, rows, cols]`, a result of several slices) as a 2D part; a 2D part is returned as it is.
+ * @param array - decoded part.
+ * @param index - slice index.
+ * @returns the slice.
+ */
+export function sliceOf(array: PartArray, index: number): PartArray {
+  const shape = array.shape ?? [array.rows, array.cols]
+  if (shape.length < 3) return array
+  const [count, rows, cols] = shape as [number, number, number]
+  const s = Math.min(count - 1, Math.max(0, index))
+  return { rows, cols, shape: [rows, cols], data: array.data.subarray(2 * s * rows * cols, 2 * (s + 1) * rows * cols) }
+}
+
+/**
+ * Magnitude, or phase masked to NaN below 5% of the peak magnitude, of a complex array.
+ * @param array - interleaved re/im values.
+ * @param phase - phase instead of magnitude.
+ * @returns one value per element.
+ */
+export function complexValues(array: Float32Array, phase: boolean): Float32Array {
+  const n = array.length / 2
+  const out = new Float32Array(n)
+  let peak = 0
+  for (let i = 0; i < n; i++) {
+    out[i] = Math.hypot(array[2 * i]!, array[2 * i + 1]!)
+    if (out[i]! > peak) peak = out[i]!
+  }
+  if (!phase) return out
+  for (let i = 0; i < n; i++) out[i] = out[i]! < 0.05 * peak ? Number.NaN : Math.atan2(array[2 * i + 1]!, array[2 * i]!)
+  return out
 }

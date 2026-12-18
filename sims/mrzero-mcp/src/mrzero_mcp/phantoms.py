@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .slab import AXES, SlicePrescription, cut_slab
+from .slab import AXES, SCOUT_TR, SlicePrescription, brain_centres, cut_slab
 
 #: Tissue properties at 3 T, taken from MRzero's ``brainweb_data.json`` (field "3").
 TUBES = [
@@ -210,7 +210,7 @@ def brainweb_3d(directory: Path) -> PhantomMaps | None:
 
 
 def cut_phantom(phantom: PhantomMaps, prescription: SlicePrescription) -> tuple[PhantomMaps, dict | None]:
-    """One slab of a 3D phantom as a 2D phantom (axes u, v, one voxel in the third), and the applied slice.
+    """The prescribed slabs of a 3D phantom as a stack (axes u, v, one voxel per slice in the third; see :func:`plane`), and the applied slices.
 
     A phantom that already is one axial slice (one voxel in z) is returned as it is, with no slice.
     """
@@ -223,6 +223,28 @@ def cut_phantom(phantom: PhantomMaps, prescription: SlicePrescription) -> tuple[
     # Exact extents in metres (the applied slice is rounded for the reply): kept voxels times voxel size, per cut axis.
     fov = tuple(phantom.fov[a] * PD.shape[i] / phantom.PD.shape[a] for i, a in enumerate(AXES[prescription.orientation]))
     return replace(phantom, fov=fov, PD=PD, T1=T1, T2=T2, T2dash=T2dash, D=D, B0=B0, B1=B1, tissues=dict(zip(names, tissues))), applied
+
+
+def plane(phantom: PhantomMaps, k: int) -> PhantomMaps:
+    """Plane ``k`` (third axis) of a stack that :func:`cut_phantom` cut: a one-slice phantom of the same in-plane extent."""
+    def one(array: np.ndarray) -> np.ndarray:
+        return np.ascontiguousarray(array[..., k:k + 1])
+
+    thickness = phantom.fov[2] / phantom.PD.shape[2]
+    return replace(phantom, fov=(phantom.fov[0], phantom.fov[1], thickness), PD=one(phantom.PD), T1=one(phantom.T1), T2=one(phantom.T2),
+                   T2dash=one(phantom.T2dash), D=one(phantom.D), B0=one(phantom.B0), B1=one(phantom.B1),
+                   tissues={name: one(mask) for name, mask in phantom.tissues.items()})
+
+
+def scout(phantom: PhantomMaps) -> np.ndarray:
+    """A T1-weighted picture of the phantom to plan slices on, indexed [x, y, z] (see :func:`slab.write_scout`)."""
+    return phantom.PD * (1 - np.exp(-SCOUT_TR / np.maximum(phantom.T1, 1e-3)))
+
+
+def default_centres(phantom: PhantomMaps) -> dict[str, float]:
+    """Where a slice goes when the request names no position, per orientation (see :func:`slab.brain_centres`)."""
+    parenchyma = [phantom.tissues[n] for n in PARENCHYMA if n in phantom.tissues]
+    return brain_centres(sum(parenchyma) if parenchyma else None, phantom.fov)
 
 
 def brainweb(directory: Path) -> PhantomMaps | None:

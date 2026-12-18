@@ -125,6 +125,8 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     await page.getByText('Built r1.').waitFor({ timeout: 60_000 })
     await page.getByRole('tab', { name: /Simulation/ }).first().click()
     await panel().locator('[data-pulseos-sim-empty="no-run"]').waitFor({ timeout: 30_000 })
+    await panel().getByRole('button', { name: 'Load phantoms' }).click()
+    await expect.poll(() => panel().getByRole('combobox', { name: 'Phantom' }).locator('option').count(), { timeout: 15_000 }).toBeGreaterThan(1)
     await say('Simulate it on the tubes')
     await panel().getByRole('status', { name: 'Simulation progress' }).waitFor({ timeout: 30_000 })
     await expect.poll(async () => (await panel().getByRole('status', { name: 'Simulation progress' }).textContent({ timeout: 2000 }).catch(() => '')) ?? '', { timeout: 15_000 }).toMatch(/line \d+\/64/)
@@ -140,6 +142,12 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     })()`)
     expect(lit).toBeGreaterThan(100)
     await shot('3-image')
+    const box = (await image.boundingBox())!
+    await page.mouse.move(box.x + 40, box.y + 40)
+    await page.mouse.down({ button: 'right' })
+    await page.mouse.move(box.x + 80, box.y + 80)
+    await page.mouse.up({ button: 'right' })
+    await panel().getByRole('button', { name: 'Reset window' }).click()
   }, 120_000)
 
   it('switches to k-space and to the signal, naming the hovered ADC event', async () => {
@@ -324,9 +332,15 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('brain-cest')
     expect(await orientation().inputValue()).toBe('axial')
     const position = panel().getByRole('spinbutton', { name: 'Slice position (mm)' })
-    const fov = panel().getByRole('spinbutton', { name: 'Slice FOV (mm)' })
-    // Empty reads as the engine's default; the position ranges over half the phantom's extent along the normal (80 mm axial, 200 mm coronal).
-    expect([await position.getAttribute('placeholder'), await fov.getAttribute('placeholder')]).toEqual(['mid-brain', 'full'])
+    const fov = panel().getByRole('spinbutton', { name: 'FOV along u (mm)' })
+    const slices = panel().getByRole('spinbutton', { name: 'Slices', exact: true })
+    // Empty reads as the engine's default (the FOV placeholder is the phantom's extent); the position ranges over half the phantom's extent along the normal (80 mm axial, 200 mm coronal).
+    expect([await position.getAttribute('placeholder'), await fov.getAttribute('placeholder'), await slices.getAttribute('placeholder')]).toEqual(['mid-brain', '200', '1'])
+    // The spacing input appears for more than one slice.
+    expect(await panel().getByRole('spinbutton', { name: 'Slice spacing (mm)' }).count()).toBe(0)
+    await slices.fill('3')
+    expect(await panel().getByRole('spinbutton', { name: 'Slice spacing (mm)' }).getAttribute('placeholder')).toBe('20')
+    await slices.fill('')
     expect([await position.getAttribute('min'), await position.getAttribute('max')]).toEqual(['-40', '40'])
     await orientation().selectOption('coronal')
     expect([await position.getAttribute('min'), await position.getAttribute('max')]).toEqual(['-100', '100'])
@@ -366,11 +380,12 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
   it('simulates the coronal slice that was picked, drawn at its aspect ratio with the right voxel under the pointer', async () => {
     await panel().getByRole('combobox', { name: 'Slice orientation' }).selectOption('coronal')
     await panel().getByRole('spinbutton', { name: 'Slice position (mm)' }).fill('-30')
-    await panel().getByRole('spinbutton', { name: 'Slice FOV (mm)' }).fill('100')
+    await panel().getByRole('spinbutton', { name: 'FOV along u (mm)' }).fill('100')
     const sent = page.waitForRequest(request => request.url().includes('/api/pulseos.sim.run'))
     await panel().getByRole('button', { name: /Simulate/ }).first().click()
     const query = Object.fromEntries(new URL((await sent).url()).searchParams)
-    expect(query).toMatchObject({ phantom: 'brain-cest', orientation: 'coronal', slice: '-30', fov: '100' })
+    // v keeps the whole phantom (80 mm along z).
+    expect(query).toMatchObject({ phantom: 'brain-cest', orientation: 'coronal', slice: '-30', fov: '100,80' })
     const map = panel().locator('canvas[aria-label^="Simulated Z map"]')
     await expect.poll(() => panel().locator('[data-pulseos-sim-slice]').textContent(), { timeout: 30_000 }).toBe('coronal · -25 mm · FOV 100 × 80 mm')
     await expect.poll(() => map.getAttribute('data-loaded'), { timeout: 30_000 }).toBe('true')
@@ -385,6 +400,51 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     await page.mouse.move(box.x + box.width - 2, box.y + box.height - 2)
     await expect.poll(() => plot.getAttribute('aria-label'), { timeout: 10_000 }).toMatch(/voxel 5,0,0 · /)
     await shot('12b-coronal')
+  }, 90_000)
+
+  it('plans a stack on the phantom scout by dragging, and shows the result of several slices', async () => {
+    await panel().getByRole('combobox', { name: 'Slice orientation' }).selectOption('axial')
+    await panel().getByRole('spinbutton', { name: 'Slice position (mm)' }).fill('')
+    await panel().getByRole('tab', { name: 'Plan' }).click()
+    const ortho = panel().locator('[data-pulseos-sim-ortho]')
+    await ortho.waitFor({ timeout: 30_000 })
+    expect(await ortho.locator('[data-pulseos-sim-pane]').count()).toBe(3)
+    const summary = panel().locator('[data-pulseos-sim-prescription]')
+    // The fake engine's centres are 0 mm; the coronal pick's FOV went back to the whole phantom with the orientation.
+    await expect.poll(() => summary.getAttribute('data-pulseos-sim-prescription')).toBe('axial · +10 mm · FOV 200 × 200 mm')
+    await panel().getByRole('spinbutton', { name: 'Slices', exact: true }).fill('3')
+    await panel().getByRole('spinbutton', { name: 'FOV along u (mm)' }).fill('100')
+    await panel().getByRole('spinbutton', { name: 'FOV along v (mm)' }).fill('100')
+    await expect.poll(() => summary.getAttribute('data-pulseos-sim-prescription')).toBe('axial · 3 slices × 20 mm at -10 … +30 mm · FOV 100 × 100 mm')
+    await ortho.getByRole('button', { name: 'Zoom in axial' }).click()
+    const fit = ortho.getByRole('button', { name: 'Fit axial' })
+    await expect.poll(() => fit.textContent()).toBe('2×')
+    await fit.click()
+    await expect.poll(() => fit.textContent()).toBe('1×')
+    // Drag the box 50 mm to the right in the axial pane (200 mm across).
+    const axial = (await ortho.locator('[data-pulseos-sim-pane="axial"] canvas').boundingBox())!
+    const scale = Math.min(axial.width, axial.height) / 200
+    const [cx, cy] = [axial.x + axial.width / 2, axial.y + axial.height / 2]
+    await page.mouse.move(cx, cy)
+    await page.mouse.down()
+    await page.mouse.move(cx + 25 * scale, cy, { steps: 3 })
+    await page.mouse.move(cx + 50 * scale, cy, { steps: 3 })
+    await page.mouse.up()
+    await expect.poll(() => summary.getAttribute('data-pulseos-sim-prescription')).toBe('axial · 3 slices × 20 mm at -10 … +30 mm · FOV 100 × 100 mm at +50, 0 mm')
+    // Clicking outside the box moves the crosshair, and the other panes follow.
+    await page.mouse.click(axial.x + axial.width / 2 - 80 * scale, axial.y + axial.height / 2)
+    await expect.poll(async () => Number((await ortho.locator('[data-pulseos-sim-cursor]').getAttribute('data-pulseos-sim-cursor'))!.split(',')[0])).toBeCloseTo(-80, 0)
+    await shot('12c-plan')
+    const sent = page.waitForRequest(request => request.url().includes('/api/pulseos.sim.run'))
+    await panel().getByRole('button', { name: /Simulate/ }).first().click()
+    expect(Object.fromEntries(new URL((await sent).url()).searchParams)).toMatchObject({ fov: '100', offset: '50,0', slices: '3' })
+    await expect.poll(() => panel().locator('[data-pulseos-sim-slice]').textContent(), { timeout: 30_000 }).toBe('axial · 3 slices × 20 mm at -10 … +30 mm · FOV 100 × 100 mm at +50, 0 mm')
+    // A spectral run of several slices has one map plane per slice, named by its position.
+    const slider = panel().getByRole('slider', { name: 'Slice' })
+    await expect.poll(() => slider.getAttribute('max'), { timeout: 10_000 }).toBe('2')
+    await shot('12d-stack-result')
+    await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('tubes')
+    await panel().getByRole('combobox', { name: 'Phantom' }).selectOption('brain-cest')
   }, 90_000)
 
   it('retries a failed slice request with the settings it had', async () => {

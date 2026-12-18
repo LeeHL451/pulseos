@@ -5,8 +5,8 @@
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import {
-  parseEngineInfo, parsePhantoms, parseSimulateReply, SIM_TOOLS,
-  type EngineInfo, type EngineStatus, type PhantomInfo, type Progress, type SimulateArgs, type SimulateReply,
+  parseEngineInfo, parsePhantoms, parseScoutReply, parseSimulateReply, SIM_TOOLS,
+  type EngineInfo, type EngineStatus, type PhantomInfo, type Progress, type ScoutArgs, type ScoutReply, type SimulateArgs, type SimulateReply,
 } from '@pulseos/sim-protocol'
 import type { LaunchSpec } from './launch.ts'
 import type { SetupProgress } from './provision.ts'
@@ -22,6 +22,16 @@ export class EngineToolError extends Error {
   override name = 'EngineToolError'
 }
 
+
+/** The structured content of a tool result; an error result throws {@link EngineToolError} with the engine's message. */
+function toolResult(result: { isError?: boolean | undefined; content?: unknown; structuredContent?: unknown }): unknown {
+  if (result.isError === true) {
+    // Python FastMCP prefixes every error with "Error executing tool <name>: "; the rest is the engine's message.
+    const text = ((result.content ?? []) as { type: string; text?: string }[]).map(c => c.text ?? '').join('\n').trim().replace(/^Error executing tool \S+: /, '')
+    throw new EngineToolError(text || 'the engine reported an error')
+  }
+  return result.structuredContent
+}
 
 interface Live { client: Client; transport: StdioClientTransport; info: EngineInfo; phantoms: PhantomInfo[] }
 
@@ -152,12 +162,27 @@ export class EngineConnection {
         maxTotalTimeout: options.timeoutMs,
         onprogress: (p) => { options.onprogress({ done: p.progress, total: p.total ?? null, message: p.message ?? null }) },
       })
-      if (result.isError === true) {
-        // Python FastMCP prefixes every error with "Error executing tool <name>: "; the rest is the engine's message.
-        const text = (result.content as { type: string; text?: string }[]).map(c => c.text ?? '').join('\n').trim().replace(/^Error executing tool \S+: /, '')
-        throw new EngineToolError(text || 'the engine reported an error')
-      }
-      return parseSimulateReply(result.structuredContent)
+      return parseSimulateReply(toolResult(result))
+    } finally {
+      this.busy--
+      this.touch()
+    }
+  }
+
+  /**
+   * Store the scout of a 3D phantom (the optional `phantom_scout` tool).
+   * @param args - phantom and result key.
+   * @param timeoutMs - deadline of the call.
+   * @returns the checked reply, or undefined when the engine has no such tool.
+   */
+  async scout(args: ScoutArgs, timeoutMs: number): Promise<ScoutReply | undefined> {
+    const live = await this.connect()
+    this.busy++
+    clearTimeout(this.idleTimer)
+    try {
+      const { tools } = await live.client.listTools()
+      if (!tools.some(tool => tool.name === SIM_TOOLS.scout)) return undefined
+      return parseScoutReply(toolResult(await live.client.callTool({ name: SIM_TOOLS.scout, arguments: { ...args } }, { timeout: timeoutMs })))
     } finally {
       this.busy--
       this.touch()

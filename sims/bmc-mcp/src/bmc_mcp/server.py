@@ -75,7 +75,7 @@ def build_server(out: Path, phantom_dir: Path | None = None):
 
     from .phantoms import VOXEL, PhantomLibrary
     from .simulate import Cancelled, SimulationError, params_hash, simulate, simulate_tissues, write_result
-    from .slab import SETTINGS_KEYS, SliceError, SlicePrescription
+    from .slab import SETTINGS_KEYS, SliceError, SlicePrescription, write_scout
 
     library = PhantomLibrary(phantom_dir)
 
@@ -108,9 +108,22 @@ def build_server(out: Path, phantom_dir: Path | None = None):
     def list_phantoms() -> dict[str, Any]:
         return {"phantoms": library.all()}
 
+    @mcp.tool(name="phantom_scout", description="Store a T1-weighted scout of a 3D phantom (scout.f32, [nz, ny, nx], peak 1) under resultKey to plan slices on, "
+              "and return the default slice position per orientation (the middle of the brain). Part of pulseos.sim/1, optional.")
+    def phantom_scout(phantom: str, resultKey: str) -> dict[str, Any]:
+        if not KEY_RE.match(resultKey):
+            raise ToolError("resultKey must be 64 lowercase hex digits")
+        brain = library.brain(phantom)
+        if brain is None:
+            raise ToolError(f'phantom "{phantom}" has no volume to plan on' if phantom == VOXEL["id"] else f'unknown phantom "{phantom}"')
+        info_ = brain.info()
+        meta = {"protocol": PROTOCOL, "engine": info(), "phantom": info_, "centres": brain.centres()}
+        parts = write_scout(out, resultKey, brain.scout(), meta)
+        return {"resultKey": resultKey, "parts": parts, "phantomHash": info_["hash"], "centres": meta["centres"]}
+
     @mcp.tool(name="simulate", description="Simulate a pulseq-cest .seq file with a pulseq-cest parameter-set YAML (Bloch-McConnell). "
               "The Z-spectrum is written to the result directory under resultKey; the reply carries metadata only. "
-              "On the brain phantom a 2D sequence is simulated on one slice (settings slice, orientation, fov), a 3D sequence on the whole volume.")
+              "On the brain phantom a 2D sequence is simulated on one slice or a stack of slices (settings slice, orientation, fov, offset, slices, spacing), a 3D sequence on the whole volume.")
     async def simulate_tool(seqText: str, seqHash: str, phantom: str, resultKey: str, ctx: Context,
                             params: dict[str, Any] | None = None, settings: dict[str, Any] | None = None) -> dict[str, Any]:
         if not KEY_RE.match(resultKey):

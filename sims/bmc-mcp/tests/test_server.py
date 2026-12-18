@@ -23,7 +23,7 @@ def test_tools_and_z_spectrum(tmp_path: Path, seq_text: str) -> None:
     seen: list[tuple[float, float | None]] = []
 
     async def body(client: ClientSession):
-        assert {t.name for t in (await client.list_tools()).tools} == {"engine_info", "list_phantoms", "simulate"}
+        assert {t.name for t in (await client.list_tools()).tools} == {"engine_info", "list_phantoms", "phantom_scout", "simulate"}
         info = (await client.call_tool("engine_info", {})).structuredContent
         phantoms = (await client.call_tool("list_phantoms", {})).structuredContent["phantoms"]
 
