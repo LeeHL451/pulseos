@@ -60,7 +60,8 @@ def build_server(out: Path, phantom_dir: Path, device: str):
     import anyio
     import torch
 
-    from .phantoms import PhantomLibrary
+    from .phantoms import PhantomLibrary, default_centres, scout
+    from .slab import write_scout
     from .simulate import Cancelled, Settings, SimulationError, simulate, write_result
 
     library = PhantomLibrary(phantom_dir)
@@ -93,8 +94,25 @@ def build_server(out: Path, phantom_dir: Path, device: str):
     def list_phantoms() -> dict[str, Any]:
         return {"phantoms": [p.info() for p in library.all()]}
 
-    @mcp.tool(name="simulate", description="Simulate a 2D Pulseq .seq file on a phantom. A 3D phantom is cut to one slice first (settings slice, orientation, fov; "
-              "default the axial slice in the middle of the brain). Arrays are written to the result directory under resultKey; the reply carries metadata only.")
+    @mcp.tool(name="phantom_scout", description="Store a T1-weighted scout of a 3D phantom (scout.f32, [nz, ny, nx], peak 1) under resultKey to plan slices on, "
+              "and return the default slice position per orientation (the middle of the brain). Part of pulseos.sim/1, optional.")
+    def phantom_scout(phantom: str, resultKey: str) -> dict[str, Any]:
+        if not KEY_RE.match(resultKey):
+            raise ToolError("resultKey must be 64 lowercase hex digits")
+        try:
+            maps = library.get(phantom)
+        except KeyError as error:
+            raise ToolError(str(error.args[0])) from error
+        assert maps is not None
+        if maps.PD.shape[2] == 1:
+            raise ToolError(f'phantom "{phantom}" is one slice; there is no volume to plan on')
+        meta = {"protocol": PROTOCOL, "engine": info(), "phantom": maps.info(), "centres": default_centres(maps)}
+        parts = write_scout(out, resultKey, scout(maps), meta)
+        return {"resultKey": resultKey, "parts": parts, "phantomHash": maps.content_hash(), "centres": meta["centres"]}
+
+    @mcp.tool(name="simulate", description="Simulate a 2D Pulseq .seq file on a phantom. A 3D phantom is cut to one slice or a stack of slices first "
+              "(settings slice, orientation, fov, offset, slices, spacing; default one axial slice in the middle of the brain). "
+              "Arrays are written to the result directory under resultKey; the reply carries metadata only.")
     async def simulate_tool(seqText: str, seqHash: str, phantom: str, resultKey: str, ctx: Context,
                             settings: dict[str, Any] | None = None,
                             params: dict[str, Any] | None = None) -> dict[str, Any]:

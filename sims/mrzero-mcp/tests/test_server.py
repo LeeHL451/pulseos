@@ -42,7 +42,7 @@ def test_tools_and_simulate(tmp_path: Path) -> None:
 
     async def body(session: ClientSession):
         tools = {t.name for t in (await session.list_tools()).tools}
-        assert tools == {"engine_info", "list_phantoms", "simulate"}
+        assert tools == {"engine_info", "list_phantoms", "phantom_scout", "simulate"}
         info = (await session.call_tool("engine_info", {})).structuredContent
         assert info["protocol"] == "pulseos.sim/1" and info["engine"] == "mrzero"
         phantoms = (await session.call_tool("list_phantoms", {})).structuredContent["phantoms"]

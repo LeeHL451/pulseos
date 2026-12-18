@@ -22,6 +22,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .slab import SCOUT_TISSUES, brain_centres
+
 BRAINWEB_3D_FILE = "brainweb-3d.npz"
 BRAINWEB_URL = "https://brainweb.bic.mni.mcgill.ca/cgi/brainweb1"
 BRAINWEB_SUBJECT = 4
@@ -62,6 +64,15 @@ class TissuePhantom:
         for name in self.names:
             digest.update(np.ascontiguousarray(self.tissues[name], dtype="<f4").tobytes())
         return f"sha256:{digest.hexdigest()}"
+
+    def scout(self) -> np.ndarray:
+        """A T1-weighted picture to plan slices on, indexed [x, y, z]: each tissue's :data:`slab.SCOUT_TISSUES` value times its fraction."""
+        return sum(SCOUT_TISSUES.get(name, 0.2) * fraction for name, fraction in self.tissues.items())
+
+    def centres(self) -> dict[str, float]:
+        """The default slice position per orientation: the middle of the brain (see :func:`slab.brain_centres`)."""
+        parenchyma = [self.tissues[n] for n in ("gm", "wm") if n in self.tissues]
+        return brain_centres(sum(parenchyma) if parenchyma else None, self.fov)
 
     def info(self) -> dict:
         nx, ny, nz = self.tissues[self.names[0]].shape

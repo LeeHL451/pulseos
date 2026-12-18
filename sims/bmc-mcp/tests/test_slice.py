@@ -145,3 +145,31 @@ def test_the_voxel_phantom_has_no_slice_to_choose(tmp_path: Path, sequences: dic
         result, _ = run(tmp_path, sequences["cest"], settings, params=voxel_params(PARAMS), phantom="voxel")
         assert result.isError, settings
     assert "no slice to choose" in result.content[0].text or "unknown settings" in result.content[0].text
+
+
+def test_a_stack_of_slices_keeps_one_map_plane_per_slice(tmp_path: Path, sequences: dict[str, str]) -> None:
+    result, folder = run(tmp_path, sequences["2d"], {"slice": -3, "slices": 3, "spacing": 2, "fov": [8, 4], "offset": [2, 0]})
+    assert not result.isError, result.content
+    reply = result.structuredContent
+    assert reply["slice"] == {"orientation": "axial", "position": -3.0, "thickness": 2.0, "fov": [8.0, 4.0], "offset": [2.0, 0.0],
+                              "slices": 3, "spacing": 2.0, "positions": [-5.0, -3.0, -1.0]}
+    assert reply["parts"]["maps"]["shape"] == [5, 3, 2, 4]
+    maps = part(folder, "maps", [5, 3, 2, 4])
+    assert maps[:, :, :, :].sum() > 0 and reply["spectrum"]["meanOf"] == ["gm", "wm"]
+
+
+def test_the_scout_of_the_brain_marks_tissue_and_names_the_default_centres(tmp_path: Path) -> None:
+    phantoms = layered_brain(tmp_path / "phantoms")
+
+    async def body(client):
+        return (await client.call_tool("phantom_scout", {"phantom": "brainweb-3d", "resultKey": key("scout")}),
+                await client.call_tool("phantom_scout", {"phantom": "voxel", "resultKey": key("voxel")}))
+
+    scout, voxel = anyio.run(session, tmp_path / "out", body, phantoms)
+    assert not scout.isError, scout.content
+    reply = scout.structuredContent
+    assert reply["parts"]["scout"] == {"file": "scout.f32", "shape": [6, 6, 8], "dtype": "float32"}
+    assert reply["centres"] == {"axial": -2.0, "coronal": 0.0, "sagittal": 0.0}
+    volume = part(tmp_path / "out" / key("scout"), "scout", [6, 6, 8])
+    assert volume.max() == 1 and volume.min() >= 0
+    assert voxel.isError and "no volume to plan on" in voxel.content[0].text

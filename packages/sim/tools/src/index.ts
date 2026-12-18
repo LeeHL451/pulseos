@@ -84,7 +84,7 @@ export function apply(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'sim_run',
     description: 'Simulate the pulse sequence on a digital phantom (MR physics simulation of the revision\'s built .seq file, whatever the sequence) and get the image contrast: mean signal per tissue, contrast ratios and the change from the previous simulation. '
-      + 'Phantoms: brainweb-3d (the default: a whole BrainWeb head at 2 mm; a 2D sequence is simulated on one slice, by default the axial slice through the middle of the brain, or the one chosen with slice, orientation and fov), brainweb-axial (one 1 mm brain slice) and tubes (six vials with distinct T1/T2); the brains have tissues gm, wm, csf, vessels and fat. Tissue parameters come from a parameter set (params); the result names the set and the T1, T2 and PD it used. '
+      + 'Phantoms: brainweb-3d (the default: a whole BrainWeb head at 2 mm; a 2D sequence is simulated on one slice, by default the axial slice through the middle of the brain, or on the slices chosen with slice, orientation, slices, spacing, fov and offset; each slice of a stack is simulated on its own), brainweb-axial (one 1 mm brain slice) and tubes (six vials with distinct T1/T2); the brains have tissues gm, wm, csf, vessels and fat. Tissue parameters come from a parameter set (params); the result names the set and the T1, T2 and PD it used. '
       + 'The result also opens in the user\'s Simulation panel. '
       + 'For a CEST/MT preparation (a pulseq-cest sequence with offsets_ppm), use engine bmc: a Bloch-McConnell simulation that returns the Z-spectrum. On brainweb-3d (its default, parameter set brainweb-cest-3t) it simulates every tissue (a 2D sequence on one slice, as for mrzero), reports the mean over gray and white matter on that slice, and the user can hover any voxel in the panel to see that voxel\'s Z-spectrum; phantom voxel (one voxel, no slice settings) simulates one tissue. The summary gives the minimum, the APT (+3.5 ppm) and NOE (-3.5 ppm) points, an MT point when the offsets reach 10 ppm or farther from water, and MTRasym. '
       + `Build the sequence first (seq_build). ${CITE}`,
@@ -99,7 +99,11 @@ export function apply(ctx: Context): void {
       resolution: { type: 'integer', description: 'Simulation grid per side (8-256); default the sequence matrix.' },
       slice: { type: 'number', description: 'Both engines, a 2D sequence on a 3D phantom (brainweb-3d): the slice position in mm from the phantom centre along the slice normal (z axial, y coronal, x sagittal); default the middle of the brain. A 3D sequence ignores it. Not for phantom voxel.' },
       orientation: { type: 'string', enum: [...SLICE_ORIENTATION_IDS], description: 'Slice orientation for a 2D sequence on a 3D phantom; default axial. A 3D sequence ignores it. Not for phantom voxel.' },
-      fov: { type: 'number', description: 'Side in mm of the centred square in-plane region that is simulated, for a 2D sequence on a 3D phantom; default the whole phantom, and a larger value is clamped to it. A 3D sequence ignores it. Not for phantom voxel.' },
+      slices: { type: 'integer', description: 'Number of slices for a 2D sequence on a 3D phantom, 1-64, centred on slice; default 1. Each is simulated on its own, so time grows with the count. A 3D sequence ignores it.' },
+      spacing: { type: 'number', description: 'Distance in mm between slice centres when slices > 1; default the phantom voxel size (2 mm on brainweb-3d: contiguous).' },
+      fov: { type: 'number', description: 'Side in mm of the in-plane region that is simulated, for a 2D sequence on a 3D phantom: along u (axial x, coronal x, sagittal y), and along v too unless fov_v is given; default the whole phantom, and a larger value is clamped to it. A 3D sequence ignores it. Not for phantom voxel.' },
+      fov_v: { type: 'number', description: 'Side in mm of that region along v (axial y, coronal z, sagittal z), for a rectangle; needs fov.' },
+      offset: { type: 'array', items: { type: 'number' }, description: 'Centre of that region, [u, v] mm from the phantom centre; default [0, 0]. A region that would leave the phantom is moved back inside.' },
       cause: { type: 'string', required: true, description: 'One short line saying why, e.g. "check GM/WM contrast at flip 30".' },
     },
     output: text,
@@ -107,7 +111,8 @@ export function apply(ctx: Context): void {
       const session = sessionOf(exec, 'sim_run')
       let slice
       try {
-        slice = parseSliceSettings(args)
+        if (args.fov_v !== undefined && args.fov === undefined) throw new Error('fov_v needs fov (the side along u)')
+        slice = parseSliceSettings({ ...args, fov: args.fov === undefined || args.fov_v === undefined ? args.fov : [args.fov, args.fov_v] })
       } catch (error) {
         throw new ToolArgsError([(error as Error).message])
       }

@@ -16,13 +16,16 @@ An MCP server (stdio) that simulates [pulseq-cest](https://pulseq-cest.github.io
 
 - `seqText` is a pulseq-cest sequence: its `offsets_ppm` definition lists the saturation offsets, and it has one ADC event per offset. A sequence without `offsets_ppm` (an imaging sequence) is rejected with a message that says so.
 - `params` is the host's `SimParams` (`{set, hash, tissues}`, see `@pulseos/sim-protocol`). The voxel uses the `*` entry, or the set's only entry; a set naming several tissues is rejected. `brainweb-3d` needs an entry (or `*`) for each of its tissues (gm, wm, csf, vessels, fat); the host's default set for it is `brainweb-cest-3t`. Each entry's `yaml` is in the pulseq-cest `sim-library` format: `water_pool`, `mt_pool`, `cest_pool`, `b0`, `gamma`, `b0_inhom`, `rel_b1`, `scale`, `reset_init_mag`, `max_pulse_samples`. 
-- `settings` (all optional) choose the slice a **2D** sequence is simulated on in the `brainweb-3d` phantom. Anything else is rejected, and so is any of these for the `voxel` phantom:
+- `settings` (all optional) choose the slices a **2D** sequence is simulated on in the `brainweb-3d` phantom. Anything else is rejected, and so is any of these for the `voxel` phantom:
 
 | Key | Meaning |
 |---|---|
-| `slice` | Slice position in mm from the phantom centre along the slice normal. Default: the middle of the brain, the midpoint along the normal of the planes that hold a voxel with gm + wm fraction of at least 0.5 (a phantom without gm and wm maps: the phantom centre). Outside the phantom is an input error that names the valid range. |
+| `slice` | Slice position in mm from the phantom centre along the slice normal (the centre of the stack, with `slices`). Default: the middle of the brain, the midpoint along the normal of the planes that hold a voxel with gm + wm fraction of at least 0.5 (a phantom without gm and wm maps: the phantom centre). Outside the phantom is an input error that names the valid range. |
 | `orientation` | `axial` (default), `coronal` or `sagittal`. Phantom arrays are indexed `[x, y, z]`; the normal is z, y or x, and the in-plane axes (u, v) are (x, y), (x, z) or (y, z). |
-| `fov` | Side in mm of the centred square in-plane region that is simulated; default the whole phantom. Each axis is cropped to the phantom's extent, never padded, and an even number of voxels is kept so the crop stays centred. Must be greater than 0. |
+| `fov` | In-plane region that is simulated, in mm: one number for a square, or `[u, v]`; default the whole phantom. Each axis is cropped to the phantom's extent, never padded; without an offset an even number of voxels is kept so the crop stays centred. Must be greater than 0. |
+| `offset` | Centre of that region, `[u, v]` mm from the phantom centre; default `[0, 0]`. A region that would leave the phantom is moved back inside. |
+| `slices` | Number of slices, 1 to 64 (default 1), centred on `slice`; `maps.f32` gets one plane per slice. |
+| `spacing` | Distance in mm between slice centres; default the voxel size along the normal (contiguous). Every slice must lie inside the phantom. |
 
 A sequence is **3D** when it phase-encodes along z (`is_3d` in `simulate.py`). Either of two rules says so. Between readouts: for each ADC block the engine takes the z-gradient moment accumulated since the latest block with an RF pulse, and more than one distinct value across the ADC blocks means 3D. Within a readout: a z gradient carries moment while an ADC samples, as in a single-shot 3D readout that blips kz inside one long ADC. Everything else is 2D, including pulseq-cest sequences with a bare ADC and multi-slice 2D sequences. A 3D sequence is simulated on the whole volume, as before, and `slice`, `orientation` and `fov` given with it produce a warning that they apply to 2D sequences only.
 

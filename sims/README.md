@@ -42,7 +42,7 @@ The `bmc` engine simulates pulseq-cest sequences and returns a Z-spectrum. It ta
 docker build -t pulseos/bmc-mcp:dev sims/bmc-mcp           # ~525 MB, CPU only
 ```
 
-Both engines simulate a 2D sequence on one slice of a 3D phantom and a 3D sequence (bmc only) on the whole volume. The `slice` (mm from the phantom centre), `orientation` (`axial`, `coronal`, `sagittal`) and `fov` (mm, centred square in-plane region) settings choose the slice; the default is the axial slice in the middle of the brain, and the reply's `slice` says what was cut. See each engine's README.
+Both engines simulate a 2D sequence on one slice, or a stack of slices, of a 3D phantom, and a 3D sequence (bmc only) on the whole volume. The settings `slice` (mm from the phantom centre), `orientation` (`axial`, `coronal`, `sagittal`), `slices` and `spacing` (a stack, each slice simulated on its own), `fov` (mm, square or `[u, v]`) and `offset` (`[u, v]` mm, the region's centre) choose the slices; the default is one axial slice in the middle of the brain, and the reply's `slice` says what was cut. Both engines reject stacks that repeat a voxel plane. For uneven spacing, use the reported `positions` to locate each slice. Both engines also offer `phantom_scout`, a T1-weighted picture of a 3D phantom the Simulation page plans slices on. See each engine's README.
 
 The service checks the host each time it starts an engine: Docker runs and has the image (`docker image inspect`), and `nvidia-smi` works. Build the image later and the next engine start uses it. Without the image, or without Docker, it uses the local uv environment.
 

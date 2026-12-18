@@ -207,6 +207,26 @@ describe('a spectral run on a 3D phantom', () => {
     expect((await succeeded({ rev: 4, phantom: 'brain-cest' })).warnings).toEqual([])
   })
 
+  it('simulates a stack of slices in a region moved off centre, one map plane per slice', async () => {
+    const settings: SimRequest['settings'] = { slice: 0, slices: 3, spacing: 20, fov: [100, 50], offset: [50, -25] }
+    const stack = await succeeded({ phantom: 'brain-cest', settings })
+    expect(stack.settings).toEqual(settings)
+    // Wanted at -20, 0 and +20 mm; each slab is the 20 mm voxel holding its position.
+    expect(stack.slice).toEqual({ orientation: 'axial', position: 10, thickness: 20, fov: [100, 66.667], offset: [50, -33.333], slices: 3, spacing: 20, positions: [-10, 10, 30] })
+    expect((await sim.result(stack.resultKey)).parts.maps?.shape).toEqual([3, 3, 4, 6])
+  })
+
+  it('stores the scout of a 3D phantom once and serves it from the store after', async () => {
+    const scout = await sim.scout('fake', 'brain-cest')
+    expect(scout).toMatchObject({ engine: 'fake', shape: [4, 12, 12], centres: { axial: 0, coronal: 0, sagittal: 0 } })
+    expect(scout.phantom.id).toBe('brain-cest')
+    const part = await sim.part(scout.resultKey, 'scout')
+    expect(part.bytes.byteLength).toBe(4 * 12 * 12 * 4)
+    expect(await sim.scout('fake', 'brain-cest')).toEqual(scout)
+    await expect(sim.scout('fake', 'tubes')).rejects.toThrow('is one slice')
+    await expect(sim.scout('fake', 'nowhere')).rejects.toThrow('has no phantom "nowhere"')
+  })
+
   it('rejects a slice outside the phantom, and settings the single-voxel phantom does not take', async () => {
     expect((await failure({ phantom: 'brain-cest', settings: { slice: 95 } })).error).toMatchObject({ kind: 'input', message: expect.stringContaining('outside the phantom') })
     expect((await failure({ phantom: 'brain-cest', settings: { fov: -1 } })).error.message).toContain('fov must be greater than 0')
