@@ -1,0 +1,17 @@
+{
+  "id": "AvantoFit_BioMatrix-SQ_48Rx",
+  "title": "Siemens AvantoFit 1.5T / SQ",
+  "description": "Siemens AvantoFit 1.5T / SQ",
+  "limits": {
+    "b0_T": 1.494,
+    "max_grad_mT_per_m": 40.0,
+    "max_slew_T_per_m_per_s": 170.06802721088437,
+    "grad_raster_time_s": 1E-05,
+    "rf_raster_time_s": 1E-06,
+    "adc_raster_time_s": 1E-07,
+    "block_duration_raster_s": 1E-05,
+    "rf_dead_time_s": 0.0001,
+    "rf_ringdown_time_s": 2E-05,
+    "adc_dead_time_s": 1E-05
+  }
+}

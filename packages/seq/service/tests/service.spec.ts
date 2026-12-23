@@ -43,7 +43,7 @@ describe('ModelStore', () => {
 const record = (type: string, data: unknown, seq: number) => ({ type, data, seq, time: 0, ignorable: true }) as unknown as SessionEvent
 
 const fold = (records: [string, unknown][]) => records.reduce((state, [type, data], i) => applyRecord(state, record(type, data, i + 1)), empty)
-const empty: SessionSequences = { recipes: {}, sequences: { main: { id: 'main', title: null, revisions: [], lastFailure: null } }, order: ['main'], active: 'main' }
+const empty: SessionSequences = { recipes: {}, sequences: { main: { id: 'main', title: null, revisions: [], lastFailure: null } }, order: ['main'], active: 'main', profileId: null }
 
 describe('applyRecord', () => {
   it('folds recipe, revision and failure records and ignores other events', () => {
@@ -56,6 +56,15 @@ describe('applyRecord', () => {
     const unrelated = { type: 'turn/start', data: {}, seq: 4, time: 0 } as unknown as SessionEvent
     expect(applyRecord(state, unrelated)).toBe(state)
     expect(applyRecord(state, { ...record('plugin:other/x', {}, 5) })).toBe(state)
+  })
+
+  it('folds profile selections; the latest one wins', () => {
+    let state = applyRecord(empty, record('plugin:pulseos/profile', { id: 'Prisma-XR_128Rx_MNO', author: 'user' }, 1))
+    expect(state.profileId).toBe('Prisma-XR_128Rx_MNO')
+    state = applyRecord(state, record('plugin:pulseos/revision', { rev: 1 } as RevisionRecord, 2))
+    state = applyRecord(state, record('plugin:pulseos/profile', { id: 'generic', author: 'user' }, 3))
+    expect(state.profileId).toBe('generic')
+    expect(state.sequences.main!.revisions.map(r => r.rev)).toEqual([1])
   })
 
   it('loads a log written before multi-sequence sessions as the default sequence', () => {

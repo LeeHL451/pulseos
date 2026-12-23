@@ -8,7 +8,7 @@ import {
   computeTrajectory, type Channel, type NavigateRecord, type SequenceModel, type SequenceTemplate, type Trajectory,
 } from '@pulseos/seq-protocol'
 import {
-  BUILD_PATH, MAX_SEQ_FILE_BYTES, MODEL_PATH, READ_PATH, RECIPE_PATH, SEQ_PATH, SEQUENCES_PATH, STATE_PATH, TEMPLATES_PATH,
+  BUILD_PATH, MAX_SEQ_FILE_BYTES, MODEL_PATH, PROFILE_PATH, READ_PATH, RECIPE_PATH, SEQ_PATH, SEQUENCES_PATH, STATE_PATH, TEMPLATES_PATH,
   type ReadResult, type SequenceStart, type ViewerState,
 } from '../routes.ts'
 import { clampView, SequenceIndex, type Viewport } from './geometry.ts'
@@ -504,6 +504,40 @@ export class ViewerStore {
     if (this.snapshot.file === null) return
     this.set({ file: null, model: null, index: null, view: null, shownRev: null, selection: null, flash: null })
     void this.refresh()
+  }
+
+  /**
+   * Select the session's scanner profile. The host records the choice and rebuilds the current
+   * revision against it; a rebuild that fails shows the failure banner like any other build.
+   * @param id - profile id.
+   */
+  async selectProfile(id: string): Promise<void> {
+    const state = this.snapshot.state
+    if (state === null || state.profile.id === id) return
+    const option = state.profiles.find(p => p.id === id)
+    this.set({
+      state: {
+        ...state,
+        building: state.revisions.length > 0,
+        profile: { id, title: option?.title ?? id, limits: option === undefined ? {} : { b0_T: option.b0_T } },
+      },
+    })
+    try {
+      const response = await fetch(api(PROFILE_PATH, { sessionId: this.sessionId, id }), { method: 'POST', credentials: 'same-origin' })
+      if (!response.ok && response.status !== 422) {
+        let message = `HTTP ${response.status}`
+        try {
+          message = ((await response.json()) as { error?: string }).error ?? message
+        } catch {
+          // The body was not JSON; keep the status line.
+        }
+        this.set({ toast: `Could not select scanner profile ${id}: ${message}` })
+      }
+    } catch (error) {
+      this.set({ toast: `Could not select scanner profile ${id}: ${(error as Error).message}` })
+    } finally {
+      await this.refresh()
+    }
   }
 
   /**

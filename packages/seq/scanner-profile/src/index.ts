@@ -4,7 +4,7 @@
  *
  * @module @pulseos/scanner-profile
  */
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -80,7 +80,7 @@ function rejectUnknownKeys(value: object, allowed: string[], where: string): voi
  * @returns the validated profile.
  */
 export function loadScannerProfile(directory: string, id: string): ScannerProfile {
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) throw new Error(`scanner profile id "${id}" must match [a-z0-9][a-z0-9_-]*`)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) throw new Error(`scanner profile id "${id}" must match [A-Za-z0-9][A-Za-z0-9._-]*`)
   const file = join(directory, `${id}.json`)
   const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${file}: expected a JSON object`)
@@ -94,6 +94,25 @@ export function loadScannerProfile(directory: string, id: string): ScannerProfil
   }
   if (profile.id !== id) throw new Error(`${file}: id "${profile.id}" does not match file name "${id}"`)
   return profile
+}
+
+/**
+ * Read every valid profile in a directory. Files that fail validation are skipped and reported
+ * through `onInvalid`, so one broken file does not hide the others.
+ * @param directory - directory holding `<id>.json` profile files.
+ * @param onInvalid - called with the file name and error of each skipped file.
+ * @returns the valid profiles, sorted by id.
+ */
+export function listScannerProfiles(directory: string, onInvalid?: (file: string, error: unknown) => void): ScannerProfile[] {
+  const profiles: ScannerProfile[] = []
+  for (const file of readdirSync(directory).filter(name => name.endsWith('.json'))) {
+    try {
+      profiles.push(loadScannerProfile(directory, file.slice(0, -'.json'.length)))
+    } catch (error) {
+      onInvalid?.(file, error)
+    }
+  }
+  return profiles.toSorted((a, b) => a.id.localeCompare(b.id))
 }
 
 /** Selects one scanner profile by id from a profile directory. */
@@ -111,7 +130,7 @@ export class ScannerProfileService extends Service {
     directory: z.string().default(BUNDLED_PROFILE_DIRECTORY).description('Directory holding scanner profile JSON files.'),
   })
 
-  /** The loaded profile. */
+  /** The configured default profile; sessions that select no profile build against it. */
   readonly profile: ScannerProfile
   /** Directory the profile was loaded from; builds load the same file from here. */
   readonly directory: string
@@ -128,6 +147,26 @@ export class ScannerProfileService extends Service {
    */
   limits(): ScannerLimits {
     return { ...this.profile.limits }
+  }
+
+  /**
+   * Read one profile from the profile directory. The file is read on every call, so profiles added
+   * after the plugin loaded can be selected.
+   * @param id - profile id.
+   * @returns the validated profile.
+   */
+  get(id: string): ScannerProfile {
+    return id === this.profile.id ? this.profile : loadScannerProfile(this.directory, id)
+  }
+
+  /**
+   * Every valid profile in the profile directory; invalid files are skipped with a warning.
+   * @returns the profiles, sorted by id.
+   */
+  list(): ScannerProfile[] {
+    return listScannerProfiles(this.directory, (file, error) => {
+      this.ctx.logger('scanner-profile').warn(`skipping ${file}: ${error instanceof Error ? error.message : String(error)}`)
+    })
   }
 }
 

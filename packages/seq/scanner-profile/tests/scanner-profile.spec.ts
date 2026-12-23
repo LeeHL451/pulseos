@@ -1,10 +1,10 @@
 /** Scanner profiles load from JSON and invalid profiles fail the plugin load. */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
-import ScannerProfileService, { BUNDLED_PROFILE_DIRECTORY, loadScannerProfile } from '../src/index.ts'
+import ScannerProfileService, { BUNDLED_PROFILE_DIRECTORY, listScannerProfiles, loadScannerProfile } from '../src/index.ts'
 
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -45,6 +45,19 @@ describe('ScannerProfileService', () => {
   })
 })
 
+describe('bundled profiles', () => {
+  const ids = readdirSync(BUNDLED_PROFILE_DIRECTORY).filter(name => name.endsWith('.json')).map(name => name.slice(0, -'.json'.length))
+
+  it('includes the Siemens profiles', () => {
+    expect(ids).toContain('Cima.X-X60_2Tx_128Rx_MNO')
+    expect(ids).toContain('Prisma-XR_128Rx_MNO')
+  })
+
+  it.each(ids)('%s loads', id => {
+    expect(loadScannerProfile(BUNDLED_PROFILE_DIRECTORY, id).id).toBe(id)
+  })
+})
+
 describe('loadScannerProfile rejects invalid profiles', () => {
   const { max_slew_T_per_m_per_s: _slew, ...withoutSlew } = generic.limits
   it.each([
@@ -58,5 +71,33 @@ describe('loadScannerProfile rejects invalid profiles', () => {
     ['an id with a path separator', {}, '../generic'],
   ])('%s', (_label, files, id) => {
     expect(() => loadScannerProfile(profileDir(files), id)).toThrow()
+  })
+})
+
+describe('listing and selecting profiles', () => {
+  const strong = { ...generic, id: 'strong', title: 'Strong gradients', limits: { ...generic.limits, max_grad_mT_per_m: 80 } }
+
+  it('lists the valid profiles sorted by id and reports invalid files', () => {
+    const dir = profileDir({ strong, generic, broken: { ...generic, id: 'other' } })
+    writeFileSync(join(dir, 'notes.txt'), 'not a profile')
+    const invalid: string[] = []
+    expect(listScannerProfiles(dir, file => { invalid.push(file) }).map(p => p.id)).toEqual(['generic', 'strong'])
+    expect(invalid).toEqual(['broken.json'])
+  })
+
+  it('lists the bundled profiles, including generic', () => {
+    expect(listScannerProfiles(BUNDLED_PROFILE_DIRECTORY).map(p => p.id)).toContain('generic')
+  })
+
+  it('reads another profile from the directory on demand, including files added after load', async () => {
+    const dir = profileDir({ generic })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(ScannerProfileService, { directory: dir })
+    expect(() => ctx.scannerProfile.get('strong')).toThrow()
+    writeFileSync(join(dir, 'strong.json'), JSON.stringify(strong))
+    expect(ctx.scannerProfile.get('strong').limits.max_grad_mT_per_m).toBe(80)
+    expect(ctx.scannerProfile.list().map(p => p.id)).toEqual(['generic', 'strong'])
+    expect(ctx.scannerProfile.profile.id).toBe('generic')
   })
 })

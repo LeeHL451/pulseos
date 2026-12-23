@@ -25,6 +25,8 @@ Every session starts with one sequence, `main`. Creating a sequence makes it act
 | `recipe(session, rev?, sequence?)` | Recipe source of a revision, or of the next build. Before a sequence's first build this is the default bundled recipe. |
 | `model(hash)` / `modelOf(session, revision)` | Load a stored model. `modelOf` rebuilds it from the recorded recipe and parameters when the store no longer has it, for example after moving machines. |
 | `seqPath(revision)` | Path of the revision's `.seq` file. |
+| `profileId(session)` | Scanner profile the session (all its sequences)'s next build uses: its selection, or the configured default. |
+| `selectProfile(session, id, author)` | Record the session's scanner profile and rebuild the active sequence's current revision against it; other sequences pick it up on their next build (kind `profile`). Before the first build only the selection is recorded. |
 | `templates()` | The template catalogue (`templates.json` in `recipeDirectory`): `gre2d` and pypulseq's example sequences. Build one with `build(session, { bundled: name })`. |
 | `readSeq(bytes, fileName, signal?)` | Render a `.seq` file as a model in the same confined runner. Nothing is recorded in a session. |
 
@@ -35,10 +37,11 @@ Every build appends DSH plugin records (`ignorable`, so a DSH without this plugi
 - `plugin:pulseos/sequence`: `create` (ID, title), `select`, `rename` or `delete` of a sequence. Deleted sequences keep their records; their IDs are not reused.
 
 - `plugin:pulseos/recipe`: the full source of each new recipe version, its parent, a unified diff and the cause.
-- `plugin:pulseos/revision`: revision number, parent, kind (`init` | `param` | `code` | `restore`), cause, author, recipe and parameter hashes, the parameter values, the scanner profile, the pypulseq version, the model hash, a timing summary, the parameter delta, the role diff and the recipe diff.
+- `plugin:pulseos/revision`: revision number, parent, kind (`init` | `param` | `code` | `restore` | `profile`), cause, author, recipe and parameter hashes, the parameter values, the scanner profile, the pypulseq version, the model hash, a timing summary, the parameter delta, the role diff and the recipe diff.
 - `plugin:pulseos/build-failed`: a build that produced no revision, with the error and the recipe line.
+- `plugin:pulseos/profile`: the session selected a scanner profile `{ id, author }`. Every later build of the session, including chat-driven ones, uses it. Rebuilding a stored model that went missing uses the profile recorded on that revision.
 
-Recipes are shared across sequences by content hash. A sequence's current recipe and parameters are always those of its latest revision. A failed build changes neither. Revisions are never rewritten; restoring an old revision creates a new one.
+Recipes are shared across sequences by content hash. A sequence's current recipe and parameters are always those of its latest revision. A failed build changes neither. The scanner profile is per session: a profile selection applies to every sequence and stays in force even when the rebuild against it fails (for example because the recipe exceeds the new gradient limits). The next change through chat then builds against the selected scanner. Revisions are never rewritten; restoring an old revision creates a new one.
 
 ### Builds and confinement
 

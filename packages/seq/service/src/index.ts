@@ -7,13 +7,14 @@
  * revision history. One sequence is active; builds, tools and the viewer act on it unless a call
  * names another.
  *
- * Session state is a projection over four record types (see `@pulseos/seq-protocol`):
+ * Session state is a projection over five record types (see `@pulseos/seq-protocol`):
  * `plugin:pulseos/sequence` (create, select, rename, delete a sequence), `plugin:pulseos/recipe` (a
  * recipe version with its full source, shared across sequences by hash), `plugin:pulseos/revision`
- * (one successful build of one sequence) and `plugin:pulseos/build-failed`. A sequence's current
- * recipe and parameters are those of its latest revision; a failed build changes neither. Records
- * without a `sequence` field (sessions from before multi-sequence support) belong to the default
- * sequence `main`, so old sessions load as a project with one sequence.
+ * (one successful build of one sequence), `plugin:pulseos/build-failed` and `plugin:pulseos/profile`
+ * (the session's scanner profile, shared by all its sequences). A sequence's current recipe and
+ * parameters are those of its latest revision; a failed build changes neither. Records without a
+ * `sequence` field (sessions from before multi-sequence support) belong to the default sequence
+ * `main`, so old sessions load as a project with one sequence.
  * @module @pulseos/seq-service
  */
 import { readFileSync } from 'node:fs'
@@ -28,11 +29,12 @@ import { appendPluginRecord, pluginRecordOf, type Session } from '@deepseek-ai/d
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-subprocess'
-import type {} from '@pulseos/scanner-profile'
+import type { ScannerProfile } from '@pulseos/scanner-profile'
 import {
-  BUILD_FAILED_RECORD, DEFAULT_SEQUENCE, isName, paramChanges, RECIPE_RECORD, REVISION_RECORD, roleDiff, SEQUENCE_RECORD, sequenceOf,
-  type Author, type BuildError, type BuildFailedRecord, type RecipeRecord, type RevisionKind, type RevisionRecord, type SequenceModel,
-  type SequenceRecord,
+  BUILD_FAILED_RECORD, DEFAULT_SEQUENCE, isName, paramChanges, PROFILE_RECORD, RECIPE_RECORD, REVISION_RECORD, roleDiff, SEQUENCE_RECORD,
+  sequenceOf,
+  type Author, type BuildError, type BuildFailedRecord, type ProfileRecord, type RecipeRecord, type RevisionKind, type RevisionRecord,
+  type SequenceModel, type SequenceRecord,
   type SequenceTemplate,
 } from '@pulseos/seq-protocol'
 import { runBuild } from './runner.ts'
@@ -48,6 +50,8 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:pulseos/revision': RevisionRecord
     /** A build that produced no revision. */
     'plugin:pulseos/build-failed': BuildFailedRecord
+    /** The session selected a scanner profile. */
+    'plugin:pulseos/profile': ProfileRecord
     /** A sequence was created, selected, renamed or deleted. */
     'plugin:pulseos/sequence': SequenceRecord
   }
@@ -66,6 +70,8 @@ export interface SequenceState {
   recipes: Record<string, RecipeRecord>
   revisions: RevisionRecord[]
   lastFailure: (BuildFailedRecord & { afterRev: number | null }) | null
+  /** Scanner profile the session selected; null uses the configured default. */
+  profileId: string | null
 }
 
 /** One sequence of a session. */
@@ -85,6 +91,8 @@ export interface SessionSequences {
   order: string[]
   /** The active sequence; always an element of {@link order}. */
   active: string
+  /** Scanner profile the session selected for all its sequences; null uses the configured default. */
+  profileId: string | null
 }
 
 /** Summary of a sequence for lists (viewer, tools). */
@@ -100,6 +108,7 @@ export interface SequenceSummary {
 const emptyEntry = (id: string, title: string | null): SequenceEntry => ({ id, title, revisions: [], lastFailure: null })
 const EMPTY: SessionSequences = {
   recipes: {}, sequences: { [DEFAULT_SEQUENCE]: emptyEntry(DEFAULT_SEQUENCE, null) }, order: [DEFAULT_SEQUENCE], active: DEFAULT_SEQUENCE,
+  profileId: null,
 }
 const PROJECTION_KEY = 'pulseosSequence'
 
@@ -221,6 +230,34 @@ export class PulseSeqService extends Service {
   }
 
   /**
+   * Id of the scanner profile the session's next build uses.
+   * @param session - the session.
+   * @returns the selected profile id, or the configured default.
+   */
+  profileId(session: Session): string {
+    return this.sequences(session).profileId ?? this.ctx.scannerProfile.profile.id
+  }
+
+  /**
+   * Select the scanner profile of a session and rebuild the active sequence's current revision
+   * against it. The profile applies to every sequence of the session: the others are rebuilt with
+   * it on their next build. Before the first build only the selection is recorded.
+   * @param session - the session.
+   * @param id - profile id; must name a valid profile in the profile directory.
+   * @param author - who selected it.
+   * @param signal - cancellation of the rebuild.
+   * @returns the rebuild outcome, or null when nothing was rebuilt.
+   */
+  async selectProfile(session: Session, id: string, author: Author, signal?: AbortSignal): Promise<BuildOutcome | null> {
+    // Validates the id and the file before anything is recorded.
+    this.ctx.scannerProfile.get(id)
+    if (id !== this.profileId(session)) appendPluginRecord(session, PROFILE_RECORD, { id, author })
+    const current = this.current(session)
+    if (current === undefined || current.profile.id === id) return null
+    return await this.build(session, { cause: `scanner profile ${id}`, author }, signal)
+  }
+
+  /**
    * The listed sequences of a session, in creation order.
    * @param session - the session.
    * @returns one summary per sequence.
@@ -252,7 +289,7 @@ export class PulseSeqService extends Service {
   state(session: Session, sequence?: string): SequenceState {
     const all = this.sequences(session)
     const entry = this.entry(all, sequence)
-    return { recipes: all.recipes, revisions: entry.revisions, lastFailure: entry.lastFailure }
+    return { recipes: all.recipes, revisions: entry.revisions, lastFailure: entry.lastFailure, profileId: all.profileId }
   }
 
   /**
@@ -387,7 +424,7 @@ export class PulseSeqService extends Service {
    * @returns the model, or why the file could not be read.
    */
   async readSeq(bytes: Uint8Array, fileName: string, signal?: AbortSignal): Promise<ReadOutcome> {
-    const result = await runBuild(this.ctx, this.runnerSpec(), { seqFile: bytes, fileName, profile: this.profileInput() }, signal)
+    const result = await runBuild(this.ctx, this.runnerSpec(), { seqFile: bytes, fileName, profile: this.profileInput(this.ctx.scannerProfile.profile.id) }, signal)
     return result.ok ? { ok: true, model: result.model } : { ok: false, error: result.error }
   }
 
@@ -418,7 +455,7 @@ export class PulseSeqService extends Service {
     if (record === undefined) throw new Error(`the session log has no recipe ${revision.recipeHash}`)
     const source = record.source
     const result = await runBuild(this.ctx, this.runnerSpec(), {
-      recipeSource: source, params: revision.params, baseParams: {}, profile: this.profileInput(),
+      recipeSource: source, params: revision.params, baseParams: {}, profile: this.profileInput(revision.profile.id),
     }, signal)
     if (!result.ok) throw new Error(`rebuilding r${revision.rev} failed: ${result.error.message}`)
     await this.store.put(result.model, result.seqFile)
@@ -515,12 +552,22 @@ export class PulseSeqService extends Service {
     }
     const recipeHash = sha256(recipeSource)
     const params = request.params ?? {}
-    const result = await runBuild(this.ctx, this.runnerSpec(), { recipeSource, params, baseParams, profile: this.profileInput() }, signal)
-    if (!result.ok) {
-      const failure: BuildFailedRecord = { sequence, cause: request.cause, kind, author: request.author, recipeHash, params, error: result.error }
+    const fail = (error: BuildError): BuildOutcome => {
+      const failure: BuildFailedRecord = { sequence, cause: request.cause, kind, author: request.author, recipeHash, params, error }
       appendPluginRecord(session, BUILD_FAILED_RECORD, failure)
-      return { ok: false, error: result.error, failure }
+      return { ok: false, error, failure }
     }
+    const profileId = this.profileId(session)
+    let profile: ScannerProfile
+    try {
+      profile = this.ctx.scannerProfile.get(profileId)
+    } catch (error) {
+      // The selected file was removed or broken after it was selected.
+      return fail({ kind: 'profile', message: error instanceof Error ? error.message : String(error), line: null })
+    }
+    if (kind === 'param' && current !== undefined && current.profile.id !== profileId && Object.keys(params).length === 0) kind = 'profile'
+    const result = await runBuild(this.ctx, this.runnerSpec(), { recipeSource, params, baseParams, profile: this.profileInput(profileId) }, signal)
+    if (!result.ok) return fail(result.error)
     const model = result.model
     const modelHash = await this.store.put(model, result.seqFile)
     const parentModel = current === undefined ? null : await this.modelOf(session, current, signal).catch(() => null)
@@ -536,7 +583,6 @@ export class PulseSeqService extends Service {
       })
     }
     const values = Object.fromEntries(Object.entries(model.params).map(([name, p]) => [name, p.value]))
-    const profile = this.ctx.scannerProfile.profile
     const revision: RevisionRecord = {
       sequence,
       rev: (current?.rev ?? 0) + 1,
@@ -566,8 +612,8 @@ export class PulseSeqService extends Service {
     return { python, timeoutMs, graceMs, maxOutputBytes, confine }
   }
 
-  private profileInput() {
-    return { id: this.ctx.scannerProfile.profile.id, directory: this.ctx.scannerProfile.directory }
+  private profileInput(id: string) {
+    return { id, directory: this.ctx.scannerProfile.directory }
   }
 
   private async bundledSource(name: string): Promise<string> {
@@ -634,6 +680,8 @@ export function applyRecord(state: SessionSequences, event: SessionEvent): Sessi
       const data = record.data as BuildFailedRecord
       return withEntry(state, sequenceOf(data), entry => ({ ...entry, lastFailure: { ...data, afterRev: entry.revisions.at(-1)?.rev ?? null } }))
     }
+    case PROFILE_RECORD:
+      return { ...state, profileId: (record.data as ProfileRecord).id }
     case SEQUENCE_RECORD: {
       const data = record.data as SequenceRecord
       switch (data.op) {
