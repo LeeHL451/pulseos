@@ -32,5 +32,6 @@
     ],
     "fieldStrengthT": 3
   },
+  "exchangePools": 1,
   "notes": "Upstream pulseq-cest-library file sim-library/Wang_3T/WM_3T_Wang2020_2pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
 }

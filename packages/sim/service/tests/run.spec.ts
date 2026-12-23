@@ -15,6 +15,7 @@ import { syncedYamlPath } from '@pulseos/sim-library'
 import PulseSimService, { SimRequestError, type EngineConfig, type SimOutcome, type SimRequest } from '../src/index.ts'
 
 const SEQ = `[BLOCKS]\n 1 10 1 0 0 1 0 0\n 2 10 0 1 0 0 1 0\n 3 10 0 1 0 0 1 0\n\n[ADC]\n1 8 100 0 0 0\n`
+const SEQ_3D = `[DEFINITIONS]\nName gre3d\n\n${SEQ}`
 const NO_ADC = '[BLOCKS]\n 1 10 1 0 0 1 0 0\n'
 
 let scratch: string
@@ -23,14 +24,14 @@ let ctx: Context
 const session = Session.create(brandString<SessionId>('run-spec'))
 
 const revision = (rev: number, seq: string): RevisionRecord => ({ rev, seq, modelHash: `sha256:${String(rev).repeat(64)}` }) as unknown as RevisionRecord
-const revisions = [revision(1, 'gre2d'), revision(2, 'tse-multi-echo'), revision(3, 'no-adc')]
+const revisions = [revision(1, 'gre2d'), revision(2, 'tse-multi-echo'), revision(3, 'no-adc'), revision(4, 'gre3d')]
 
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'pulseos-sim-run-'))
   const seqDir = join(scratch, 'seq')
   await mkdir(seqDir)
   const files = new Map<RevisionRecord, string>()
-  for (const [rev, text] of [[revisions[0]!, SEQ], [revisions[1]!, SEQ.replace(' 8 100', ' 16 100')], [revisions[2]!, NO_ADC]] as const) {
+  for (const [rev, text] of [[revisions[0]!, SEQ], [revisions[1]!, SEQ.replace(' 8 100', ' 16 100')], [revisions[2]!, NO_ADC], [revisions[3]!, SEQ_3D]] as const) {
     const file = join(seqDir, `r${rev.rev}.seq`)
     await writeFile(file, text)
     files.set(rev, file)
@@ -48,7 +49,9 @@ beforeAll(async () => {
   await ctx.plugin(PulseSimService, {
     dataDir, defaultEngine: 'fake',
     defaultParams: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t', 'brain-cest': 'brainweb-3t-csf', 'fake/brain-cest': 'brainweb-3t' },
-    engines: { fake: { launcher: 'fake', fakeDelayMs: 0 } as EngineConfig }, idleShutdownMs: 0 })
+    engines: { fake: { launcher: 'fake', fakeDelayMs: 0 } as EngineConfig }, idleShutdownMs: 0,
+    // Nothing here may reach the real network: an upstream entry that is not synced is fetched from a closed port.
+    libraryBaseUrl: 'http://127.0.0.1:1' })
   sim = ctx.pulseSim
 }, 30_000)
 
@@ -113,6 +116,24 @@ describe('parameter set of a run', () => {
   })
 })
 
+describe('MT and CEST pools of the entries in use', () => {
+  const yaml = 'water_pool: {f: 1, t1: 1, t2: 0.1}\nmt_pool: {f: 0.1, t1: 1, t2: 1e-5, k: 20, dw: 0}\ncest_pool:\n  amide: {f: 0.001, t1: 1, t2: 0.1, k: 30, dw: 3.5}\nb0: 3\n'
+
+  it('a water-only engine reports how many it ignored; the run record keeps it, also from the cache, and nothing else says so', async () => {
+    const fresh = await succeeded({ phantom: 'tubes', inlineParams: { name: 'pools', yaml } })
+    expect(fresh.params).toMatchObject({ set: 'pools', inline: true, ignoredPools: 2 })
+    expect(fresh.warnings).toEqual([])
+    const again = await succeeded({ phantom: 'tubes', inlineParams: { name: 'pools', yaml } })
+    expect(again).toMatchObject({ cached: true, params: { ignoredPools: 2 } })
+  })
+
+  it('a set without such pools leaves ignoredPools out, and the engine is reported as not simulating exchange', async () => {
+    const plain = await succeeded({ phantom: 'tubes' })
+    expect(plain.params).not.toHaveProperty('ignoredPools')
+    expect(sim.engines().find(e => e.id === 'fake')?.exchange).toBe(false)
+  })
+})
+
 describe('failures name their cause', () => {
   it('an unknown set lists the sets', async () => {
     const failed = await failure({ phantom: 'tubes', params: 'nope' })
@@ -153,16 +174,63 @@ describe('failures name their cause', () => {
 })
 
 describe('a spectral run on a 3D phantom', () => {
-  it('takes the <engine>/<phantom> default over the phantom default and stores Z per tissue with the tissue maps', async () => {
+  it('takes the <engine>/<phantom> default over the phantom default and, for a 2D sequence, stores one axial slice with its tissue maps', async () => {
     const brain = await succeeded({ phantom: 'brain-cest' })
     expect(brain.params?.set).toBe('brainweb-3t')
     if (brain.kind !== 'spectrum') throw new Error('expected a spectrum run')
     expect(brain.spectrum).toMatchObject({ tissues: ['csf', 'gm', 'wm'], meanOf: ['gm', 'wm'] })
+    expect(brain.slice).toEqual({ orientation: 'axial', position: 10, thickness: 20, fov: [200, 200] })
+    expect(brain.warnings).toEqual([])
     const { parts } = await sim.result(brain.resultKey)
     expect(parts.tissues?.shape).toEqual([3, 17])
-    expect(parts.maps?.shape).toEqual([3, 4, 12, 12])
+    expect(parts.maps?.shape).toEqual([3, 1, 12, 12])
     const maps = await sim.part(brain.resultKey, 'maps')
-    expect(maps.bytes.byteLength).toBe(3 * 4 * 12 * 12 * 4)
+    expect(maps.bytes.byteLength).toBe(3 * 12 * 12 * 4)
+  })
+
+  it('cuts the slice the settings ask for, records it, and returns it from the cache', async () => {
+    const settings = { orientation: 'coronal', slice: -30, fov: 100 } as const
+    const coronal = await succeeded({ phantom: 'brain-cest', settings })
+    expect(coronal.settings).toEqual(settings)
+    expect(coronal.slice).toEqual({ orientation: 'coronal', position: -25, thickness: 16.667, fov: [100, 80] })
+    expect((await sim.result(coronal.resultKey)).parts.maps?.shape).toEqual([3, 1, 4, 6])
+    const again = await succeeded({ phantom: 'brain-cest', settings })
+    expect(again.cached).toBe(true)
+    expect(again.slice).toEqual(coronal.slice)
+  })
+
+  it('keeps the whole volume for a 3D sequence, with a warning when slice settings were sent', async () => {
+    const whole = await succeeded({ rev: 4, phantom: 'brain-cest', settings: { orientation: 'sagittal' } })
+    expect(whole.slice).toBeUndefined()
+    expect(whole.warnings).toEqual(['the sequence is 3D: slice, orientation and fov were ignored and the whole volume was simulated'])
+    expect((await sim.result(whole.resultKey)).parts.maps?.shape).toEqual([3, 4, 12, 12])
+    expect((await succeeded({ rev: 4, phantom: 'brain-cest' })).warnings).toEqual([])
+  })
+
+  it('simulates a stack of slices in a region moved off centre, one map plane per slice', async () => {
+    const settings: SimRequest['settings'] = { slice: 0, slices: 3, spacing: 20, fov: [100, 50], offset: [50, -25] }
+    const stack = await succeeded({ phantom: 'brain-cest', settings })
+    expect(stack.settings).toEqual(settings)
+    // Wanted at -20, 0 and +20 mm; each slab is the 20 mm voxel holding its position.
+    expect(stack.slice).toEqual({ orientation: 'axial', position: 10, thickness: 20, fov: [100, 66.667], offset: [50, -33.333], slices: 3, spacing: 20, positions: [-10, 10, 30] })
+    expect((await sim.result(stack.resultKey)).parts.maps?.shape).toEqual([3, 3, 4, 6])
+  })
+
+  it('stores the scout of a 3D phantom once and serves it from the store after', async () => {
+    const scout = await sim.scout('fake', 'brain-cest')
+    expect(scout).toMatchObject({ engine: 'fake', shape: [4, 12, 12], centres: { axial: 0, coronal: 0, sagittal: 0 } })
+    expect(scout.phantom.id).toBe('brain-cest')
+    const part = await sim.part(scout.resultKey, 'scout')
+    expect(part.bytes.byteLength).toBe(4 * 12 * 12 * 4)
+    expect(await sim.scout('fake', 'brain-cest')).toEqual(scout)
+    await expect(sim.scout('fake', 'tubes')).rejects.toThrow('is one slice')
+    await expect(sim.scout('fake', 'nowhere')).rejects.toThrow('has no phantom "nowhere"')
+  })
+
+  it('rejects a slice outside the phantom, and settings the single-voxel phantom does not take', async () => {
+    expect((await failure({ phantom: 'brain-cest', settings: { slice: 95 } })).error).toMatchObject({ kind: 'input', message: expect.stringContaining('outside the phantom') })
+    expect((await failure({ phantom: 'brain-cest', settings: { fov: -1 } })).error.message).toContain('fov must be greater than 0')
+    expect((await failure({ phantom: 'voxel', params: 'brainweb-3t-wm', settings: { slice: 0 } })).error.message).toContain('does not take the setting slice')
   })
 })
 

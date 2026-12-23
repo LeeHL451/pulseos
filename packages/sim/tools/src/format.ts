@@ -1,6 +1,6 @@
 /** Plain-text renderings of simulation runs for tool results and reference context. */
 import type { Library } from '@pulseos/sim-library'
-import { formatSimReference, type AppliedParams, type ImageRunRecord, type SimReferenceToken, type SimRunRecord, type SpectrumRunRecord } from '@pulseos/sim-protocol'
+import { describeSlice, formatSimReference, type AppliedParams, type ImageRunRecord, type SimReferenceToken, type SimRunRecord, type SpectrumRunRecord } from '@pulseos/sim-protocol'
 
 function round(value: number, digits = 3): string {
   return Number(value.toPrecision(digits)).toString()
@@ -56,6 +56,11 @@ function parametersLine(run: SimRunRecord, applied: AppliedParams | undefined, o
   return `Parameters: set ${run.params.set}; ${tissues.join('; ')}${origin === undefined ? '' : `. From ${origin}`}.`
 }
 
+function ignoredPoolsLine(run: SimRunRecord): string[] {
+  const count = run.params?.ignoredPools ?? 0
+  return count > 0 ? [`${count} MT/CEST pool${count === 1 ? '' : 's'} ignored: the ${run.engine} engine simulates the water pool only. Engine bmc simulates exchange.`] : []
+}
+
 /**
  * Compact summary of one run, without arrays. An imaging run: identity, grid, signal, per-tissue
  * image means and contrast ratios. A spectral run: the Z-spectrum's minimum and its APT, NOE and
@@ -67,7 +72,7 @@ function parametersLine(run: SimRunRecord, applied: AppliedParams | undefined, o
 export function summarize(run: SimRunRecord, options: SummaryOptions): string {
   const total = run.timing.totalMs ?? Object.values(run.timing).reduce((a, b) => a + b, 0)
   const head = `Simulation ${runReference(run, options.defaultEngine)}: r${run.rev} (${run.seq}) on phantom ${run.phantom} with ${run.engine} ${run.engineVersion}, ${run.device}, ${run.cached ? 'from cache' : ms(total)}.`
-  const lines = [head, parametersLine(run, options.applied, options.origin), ...(run.kind === 'spectrum' ? spectrumLines(run, options) : imageLines(run, options))]
+  const lines = [head, parametersLine(run, options.applied, options.origin), ...ignoredPoolsLine(run), ...(run.slice === undefined ? [] : [`Slice: ${describeSlice(run.slice)}, ${round(run.slice.thickness)} mm thick (position from the phantom centre along the slice normal).`]), ...(run.kind === 'spectrum' ? spectrumLines(run, options) : imageLines(run, options))]
   if (run.warnings.length > 0) lines.push(`Warnings: ${run.warnings.join('; ')}.`)
   return lines.join('\n')
 }

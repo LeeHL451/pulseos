@@ -8,6 +8,8 @@ export const SHOWN_SEQUENCE_SERVICE = 'pulseosSeqShown'
 
 /** The revision a session's Sequence viewer shows. */
 export interface ShownSequence {
+  /** ID of the session sequence shown (the active one). */
+  sequence: string
   rev: number
   /** Sequence name of that revision. */
   seq: string

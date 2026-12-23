@@ -4,8 +4,8 @@
 - ``brainweb-axial``: one axial slice of BrainWeb subject 04 at 3 T, prepared once by
   :func:`prepare_brainweb` (needs network) and stored as ``<phantom dir>/brainweb-axial.npz``.
 - ``brainweb-3d``: the whole head of BrainWeb subject 04 at 2 mm isotropic, prepared with the
-  slice and stored as ``<phantom dir>/brainweb-3d.npz``. A 2D sequence is simulated on one axial
-  slice of it (:func:`axial_slice`; by default the slice of ``brainweb-axial``).
+  slice and stored as ``<phantom dir>/brainweb-3d.npz``. A 2D sequence is simulated on one slice
+  of it (:func:`cut_phantom`; by default the axial slice in the middle of the brain).
 
 ``tubes`` and ``brainweb-axial`` are 2D (one voxel in z). Maps use SI units: T1/T2/T2' in s, D in 1e-3 mm^2/s, B0 in Hz.
 """
@@ -17,6 +17,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
+
+from .slab import AXES, SCOUT_TR, SlicePrescription, brain_centres, cut_slab
 
 #: Tissue properties at 3 T, taken from MRzero's ``brainweb_data.json`` (field "3").
 TUBES = [
@@ -36,8 +38,8 @@ BRAINWEB_FILE = "brainweb-axial.npz"
 BRAINWEB_SUBJECT = 4
 BRAINWEB_SLICE = 220  # 0.5 mm voxels; z = 220 * 0.5 - 90.5 = 19.5 mm, through the lateral ventricles
 BRAINWEB_3D_FILE = "brainweb-3d.npz"
-#: Default slice of the 3D brain for 2D sequences: z of ``BRAINWEB_SLICE`` from the volume centre, in metres.
-BRAINWEB_3D_SLICE_Z = BRAINWEB_SLICE * 0.5e-3 - 0.181 / 2
+#: Tissues whose voxels define the middle of the brain, where a 2D sequence is simulated by default.
+PARENCHYMA = ("gm", "wm")
 
 
 @dataclass(frozen=True)
@@ -199,7 +201,7 @@ def brainweb_3d(directory: Path) -> PhantomMaps | None:
             id="brainweb-3d",
             title="BrainWeb brain, 3D",
             description="BrainWeb subject 04, whole head at 2 mm isotropic, 3 T tissue values, synthetic B0/B1 maps. "
-                        "2D sequences are simulated on one axial slice (setting slice, in mm from the centre; default +19.5 mm, through the lateral ventricles).",
+                        "2D sequences are simulated on one slice (settings slice, orientation and fov; default the axial slice in the middle of the brain).",
             fov=tuple(float(v) for v in data["FOV"]),  # type: ignore[arg-type]
             PD=data["PD_map"], T1=data["T1_map"], T2=data["T2_map"], T2dash=data["T2dash_map"], D=data["D_map"],
             B0=data["B0_map"], B1=data["B1_map"],
@@ -207,25 +209,42 @@ def brainweb_3d(directory: Path) -> PhantomMaps | None:
         )
 
 
-def axial_slice(phantom: PhantomMaps, z: float | None = None) -> PhantomMaps:
-    """One axial slice of a 3D phantom, as a 2D phantom of the slice's thickness.
+def cut_phantom(phantom: PhantomMaps, prescription: SlicePrescription) -> tuple[PhantomMaps, dict | None]:
+    """The prescribed slabs of a 3D phantom as a stack (axes u, v, one voxel per slice in the third; see :func:`plane`), and the applied slices.
 
-    ``z`` is in metres from the volume centre; default :data:`BRAINWEB_3D_SLICE_Z`.
+    A phantom that already is one axial slice (one voxel in z) is returned as it is, with no slice.
     """
-    nz = phantom.PD.shape[2]
-    if nz == 1:
-        return phantom
-    dz = phantom.fov[2] / nz
-    z = BRAINWEB_3D_SLICE_Z if z is None else z
-    k = int(np.floor(z / dz + nz / 2))
-    if not 0 <= k < nz:
-        raise ValueError(f"slice z = {z * 1e3:g} mm is outside the phantom (+/- {phantom.fov[2] * 500:g} mm)")
-    cut = lambda a: np.ascontiguousarray(a[..., k:k + 1])  # noqa: E731
-    return replace(
-        phantom, fov=(phantom.fov[0], phantom.fov[1], dz),
-        PD=cut(phantom.PD), T1=cut(phantom.T1), T2=cut(phantom.T2), T2dash=cut(phantom.T2dash), D=cut(phantom.D),
-        B0=cut(phantom.B0), B1=cut(phantom.B1), tissues={n: cut(m) for n, m in phantom.tissues.items()},
-    )
+    if phantom.PD.shape[2] == 1:
+        return phantom, None
+    names = list(phantom.tissues)
+    parenchyma = [phantom.tissues[n] for n in PARENCHYMA if n in phantom.tissues]
+    arrays = [phantom.PD, phantom.T1, phantom.T2, phantom.T2dash, phantom.D, phantom.B0, phantom.B1, *phantom.tissues.values()]
+    (PD, T1, T2, T2dash, D, B0, B1, *tissues), applied = cut_slab(arrays, phantom.fov, prescription, brain=sum(parenchyma) if parenchyma else None)
+    # Exact extents in metres (the applied slice is rounded for the reply): kept voxels times voxel size, per cut axis.
+    fov = tuple(phantom.fov[a] * PD.shape[i] / phantom.PD.shape[a] for i, a in enumerate(AXES[prescription.orientation]))
+    return replace(phantom, fov=fov, PD=PD, T1=T1, T2=T2, T2dash=T2dash, D=D, B0=B0, B1=B1, tissues=dict(zip(names, tissues))), applied
+
+
+def plane(phantom: PhantomMaps, k: int) -> PhantomMaps:
+    """Plane ``k`` (third axis) of a stack that :func:`cut_phantom` cut: a one-slice phantom of the same in-plane extent."""
+    def one(array: np.ndarray) -> np.ndarray:
+        return np.ascontiguousarray(array[..., k:k + 1])
+
+    thickness = phantom.fov[2] / phantom.PD.shape[2]
+    return replace(phantom, fov=(phantom.fov[0], phantom.fov[1], thickness), PD=one(phantom.PD), T1=one(phantom.T1), T2=one(phantom.T2),
+                   T2dash=one(phantom.T2dash), D=one(phantom.D), B0=one(phantom.B0), B1=one(phantom.B1),
+                   tissues={name: one(mask) for name, mask in phantom.tissues.items()})
+
+
+def scout(phantom: PhantomMaps) -> np.ndarray:
+    """A T1-weighted picture of the phantom to plan slices on, indexed [x, y, z] (see :func:`slab.write_scout`)."""
+    return phantom.PD * (1 - np.exp(-SCOUT_TR / np.maximum(phantom.T1, 1e-3)))
+
+
+def default_centres(phantom: PhantomMaps) -> dict[str, float]:
+    """Where a slice goes when the request names no position, per orientation (see :func:`slab.brain_centres`)."""
+    parenchyma = [phantom.tissues[n] for n in PARENCHYMA if n in phantom.tissues]
+    return brain_centres(sum(parenchyma) if parenchyma else None, phantom.fov)
 
 
 def brainweb(directory: Path) -> PhantomMaps | None:

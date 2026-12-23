@@ -1,7 +1,8 @@
 /**
  * REAL composition: boots `dsh headless` with the PulseOS overlay through the DSH Loader, driven by
  * a scripted model. Covers M2's "done when": list elements, change TE and flip angle, rebuild,
- * report timing, edit the recipe; the tool results the model saw are snapshotted keyless.
+ * report timing, edit the recipe, then add a second sequence to the session and switch between
+ * them; the tool results the model saw are snapshotted keyless.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -34,6 +35,12 @@ const SCRIPT: ScriptStep[] = [
   { tool: 'seq_diff', input: { from: 2 } },
   { tool: 'seq_show', input: { ky: 0 } },
   { tool: 'seq_show', input: { ky: 99 } },
+  { tool: 'seq_new_sequence', input: { title: 'Long TE', start: 'copy', cause: 'variant with a longer TE' } },
+  { tool: 'seq_set_params', input: { params: [{ name: 'TE', value: 0.0055 }], cause: 'TE 5.5 ms' } },
+  { tool: 'seq_list_sequences', input: {} },
+  { tool: 'seq_switch_sequence', input: { id: 'main' } },
+  { tool: 'seq_status', input: {} },
+  { tool: 'seq_switch_sequence', input: { id: 'missing' } },
   { text: 'Done: TE is 5 ms and the flip angle 25 degrees at [[gre2d:rf_excite.rf]].' },
 ]
 
@@ -78,6 +85,8 @@ describe('dsh headless with the PulseOS overlay', () => {
       ['seq_set_params', false], ['seq_set_params', true], ['seq_check_timing', false],
       ['seq_edit_recipe', false], ['seq_edit_recipe', true], ['seq_get_element', false], ['seq_diff', false],
       ['seq_show', false], ['seq_show', true],
+      ['seq_new_sequence', false], ['seq_set_params', false], ['seq_list_sequences', false],
+      ['seq_switch_sequence', false], ['seq_status', false], ['seq_switch_sequence', true],
     ])
     expect(results[1]!.text).toContain('Built r1 (init, model)')
     expect(results[2]!.text).toContain('gre2d:param.TE: TE = 4.2 ms')
@@ -89,15 +98,23 @@ describe('dsh headless with the PulseOS overlay', () => {
     expect(results[10]!.text).toContain('+            b.block("rf_excite", formerly="excitation", rf=rf, gz=gz)')
     expect(results[11]!.text).toContain('The viewer shows [[gre2d:readout@slice=0,line=32]] at r3: ky = 0 (slice=0,line=32)')
     expect(results[12]!.text).toContain('no repetition matches; ky lines are -32..31')
+    // The copy starts its own history at r1 from main's latest recipe and parameters.
+    expect(results[13]!.text).toMatch(/Created sequence Long TE \(long_te\); it is active\.\nBuilt r1 \(init, model\)/)
+    expect(results[14]!.text).toMatch(/Built r2 \(param, model\)[\s\S]*Sequence Long TE \(long_te\)[\s\S]*gre2d:param.TE 0.005 -> 0.0055/)
+    expect(results[15]!.text).toBe('Sequences (* = active):\n  gre2d (main): r3 (gre2d)\n* Long TE (long_te): r2 (gre2d)')
+    expect(results[16]!.text).toBe('Active sequence: gre2d (main), at r3.')
+    expect(results[17]!.text).toMatch(/Active sequence: gre2d \(main\)\.\nSequences in this session[\s\S]*Sequence gre2d at r3 of 3/)
+    expect(results[18]!.text).toContain('there is no sequence "missing" in this session')
     await expect(results.map(r => `## ${r.tool}${r.isError ? ' (error)' : ''}\n${normalize(r.text)}`).join('\n\n'))
       .toMatchFileSnapshot('./__snapshots__/headless-tool-results.md')
   })
 
   it('stores the built models by content address', async () => {
     const models = await readdir(join(scratch, 'data/models'))
-    expect(models.length).toBe(3)
+    // main r1-r3 and long_te r2; long_te r1 copies main r3 and shares its stored model.
+    expect(models.length).toBe(4)
     const model = JSON.parse(await readFile(join(scratch, 'data/models', models[0]!), 'utf8')) as { confinement: unknown }
     expect(model.confinement).toEqual(expectedConfinement)
-    expect((await readdir(join(scratch, 'data/seq'))).length).toBe(3)
+    expect((await readdir(join(scratch, 'data/seq'))).length).toBe(4)
   })
 })

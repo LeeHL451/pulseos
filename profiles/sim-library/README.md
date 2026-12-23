@@ -28,6 +28,7 @@ Every engine reads the fields it supports. For the entries written by PulseOS (`
 | `source` | `{ "kind": "pulseos" }`, or `{ "kind": "upstream", "repo", "commit", "path", "sha256" }`. |
 | `references` | `{ citation, doi?, url? }` entries. Only sources that were read in a fetched file; never guessed. |
 | `appliesTo` | `{ tissues, fieldStrengthT?, sequences?, phantoms? }`. |
+| `exchangePools` | Required non-negative integer: MT and CEST pools besides water, counted as 1 for a non-empty `mt_pool` plus the keys of `cest_pool`. The panel hides sets with a non-zero count under an engine that simulates the water pool only. `node scripts/sim-library-exchange-pools.mjs` writes it from the YAML (upstream YAML must be synced first); `--check` only compares. |
 | `notes` | Free text: where each number comes from, known gaps. |
 
 Unknown fields are rejected. The loader checks every sidecar and set when the library loads and names the file and field of a problem.
@@ -58,4 +59,4 @@ The script checks each file's sha256, skips files that are already present and c
 
 1. Write `entries/<id>.yaml` and `entries/<id>.meta.json` with `"source": { "kind": "pulseos" }`. Cite each number where you read it; leave `references` empty if you cannot, and say so in `notes`.
 2. To use it with a phantom, add or edit a set in `sets/`.
-3. Run `pnpm run test`. To add an upstream entry, commit only its sidecar (compute `sha256` from the fetched bytes); never commit the YAML.
+3. Run `node scripts/sim-library-exchange-pools.mjs` to fill `exchangePools`, then `pnpm run test`. To add an upstream entry, commit only its sidecar (compute `sha256` from the fetched bytes); never commit the YAML.

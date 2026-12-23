@@ -9,9 +9,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { decodePart } from '@pulseos/sim-protocol'
 import type { Progress } from '@pulseos/sim-protocol'
 import { EngineConnection, EngineToolError, EngineUnavailableError } from '../src/engine.ts'
-import { launchSpec, type EngineConfig } from '../src/launch.ts'
+import { launchSpec, type ConcreteEngine } from '../src/launch.ts'
 
-const fake: EngineConfig = { launcher: 'fake', image: '', gpu: null, command: [], device: 'cpu', env: {}, memory: '1g', fakeDelayMs: 2, defaultPhantom: null }
+const fake: ConcreteEngine = { launcher: 'fake', image: '', gpu: null, command: [], project: null, script: null, device: 'cpu', env: {}, memory: '1g', fakeDelayMs: 2, defaultPhantom: null, exchange: false }
 const SEQ = `[BLOCKS]\n 1 10 1 0 0 1 0 0\n 2 10 0 1 0 0 1 0\n 3 10 0 1 0 0 1 0\n 4 10 0 1 0 0 1 0\n 5 10 0 1 0 0 1 0\n\n[ADC]\n1 8 100 0 0 0\n`
 const key = (c: string) => c.repeat(64)
 
@@ -20,7 +20,7 @@ let engine: EngineConnection
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'pulseos-sim-engine-'))
-  engine = new EngineConnection('fake', () => launchSpec(fake, dir, { uid: 1000, gid: 1000 }), { connectTimeoutMs: 20_000, idleShutdownMs: 0 })
+  engine = new EngineConnection('fake', () => Promise.resolve(launchSpec(fake, dir, { uid: 1000, gid: 1000 })), { connectTimeoutMs: 20_000, idleShutdownMs: 0 })
 })
 afterAll(async () => {
   await engine?.close()
@@ -67,7 +67,7 @@ describe('engine connection over MCP stdio', () => {
   })
 
   it('cancels a running call between steps and keeps serving', async () => {
-    const slow = new EngineConnection('fake', () => launchSpec({ ...fake, fakeDelayMs: 200 }, dir, { uid: 1000, gid: 1000 }), { connectTimeoutMs: 20_000, idleShutdownMs: 0 })
+    const slow = new EngineConnection('fake', () => Promise.resolve(launchSpec({ ...fake, fakeDelayMs: 200 }, dir, { uid: 1000, gid: 1000 })), { connectTimeoutMs: 20_000, idleShutdownMs: 0 })
     try {
       const controller = new AbortController()
       const seen: Progress[] = []
@@ -92,7 +92,7 @@ describe('engine connection over MCP stdio', () => {
   })
 
   it('reports an engine that cannot start as unavailable', async () => {
-    const missing = new EngineConnection('x', () => ({ command: join(dir, 'no-such-engine'), args: [], env: {} }), { connectTimeoutMs: 5_000, idleShutdownMs: 0 })
+    const missing = new EngineConnection('x', () => Promise.resolve({ command: join(dir, 'no-such-engine'), args: [], env: {} }), { connectTimeoutMs: 5_000, idleShutdownMs: 0 })
     await expect(missing.connect()).rejects.toThrow(EngineUnavailableError)
     expect(missing.status).toBe('unavailable')
     expect(missing.error).toContain('could not start the x engine')

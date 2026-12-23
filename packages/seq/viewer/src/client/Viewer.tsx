@@ -5,8 +5,10 @@ import {
 } from '@pulseos/seq-protocol'
 import { CHANNELS, clampView, formatDuration, formatTime, nominalB0, type Viewport } from './geometry.ts'
 import { DARK, drawOverview, drawTracks, hitTest, layoutRows, LIGHT, type DrawInput, type Palette, type Row } from './draw.ts'
+import type { SequenceStart, ViewerSequence } from '../routes.ts'
 import type { ViewerSnapshot, ViewerStore } from './store.ts'
 import type { SchemeSource } from './theme.ts'
+import { TemplatePage } from './TemplatePage.tsx'
 import styles from './viewer.module.css'
 
 /** Actions the viewer needs from the host page. */
@@ -15,6 +17,10 @@ export interface ViewerActions {
   reference(id: string, rev: number | null): boolean
   /** Insert text into this session's composer. */
   quote(text: string): boolean
+  /** Open the k-space trajectory tab highlighting a readout (an ADC instance, its role-level ID or its block). */
+  openTrajectory(id: string): void
+  /** Send a message to this session's model as the user (queued behind a running turn). Resolves false on failure. */
+  send(text: string): Promise<boolean>
 }
 
 export interface ViewerProps {
@@ -75,6 +81,7 @@ export function Viewer({ sessionId, store, actions, scheme }: ViewerProps) {
   const snap = useSnapshot(store)
   const theme = useSyncExternalStore(scheme.subscribe, scheme.getSnapshot, scheme.getSnapshot)
   const palette = theme === 'dark' ? DARK : LIGHT
+  useEffect(() => { void store.loadTemplates() }, [store])
   useEffect(() => {
     if (snap.toast === null) return
     const timer = setTimeout(() => { store.dismissToast() }, 4500)
@@ -83,12 +90,14 @@ export function Viewer({ sessionId, store, actions, scheme }: ViewerProps) {
 
   const latest = snap.state?.revisions.at(-1) ?? null
   const shown = snap.state?.revisions.find(r => r.rev === snap.shownRev) ?? null
+  const picker = snap.file === null && snap.status !== 'loading' && (snap.picker || (snap.state?.revisions.length ?? 0) === 0)
   const failure = snap.state?.lastFailure !== null && snap.state?.lastFailure !== undefined && snap.state.lastFailure.afterRev === (latest?.rev ?? null)
     ? snap.state.lastFailure : null
 
   return (
     <div className={styles.root} data-pulseos-viewer={sessionId} data-theme={theme} tabIndex={-1}>
-      <Toolbar snap={snap} store={store} shown={shown} latest={latest} />
+      <SequenceTabs snap={snap} store={store} />
+      {!picker && <Toolbar snap={snap} store={store} shown={shown} latest={latest} />}
       {snap.status === 'unavailable' && (
         <div className={styles.bannerBad} role="alert">
           Sequence backend unavailable — {snap.error}
@@ -96,15 +105,25 @@ export function Viewer({ sessionId, store, actions, scheme }: ViewerProps) {
         </div>
       )}
       {failure !== null && <FailureBanner failure={failure} actions={actions} />}
-      {snap.pinnedRev !== null && latest !== null && snap.pinnedRev !== latest.rev && (
+      {snap.file !== null && (
+        <div className={styles.bannerInfo} role="status">
+          {snap.file.status === 'reading'
+            ? <>Reading {snap.file.name}…</>
+            : <>Read-only render of <b>{snap.file.name}</b> · not part of this session ·</>}
+          <button type="button" className={styles.linkButton} onClick={() => { store.closeFile() }}>{snap.file.status === 'reading' ? 'Cancel' : 'Close file'}</button>
+        </div>
+      )}
+      {snap.file === null && snap.pinnedRev !== null && latest !== null && snap.pinnedRev !== latest.rev && (
         <div className={styles.bannerInfo}>
           Viewing r{snap.pinnedRev} (read-only) ·
           <button type="button" className={styles.linkButton} onClick={() => { void store.pin(null) }}>Back to latest r{latest.rev}</button>
         </div>
       )}
-      {snap.model === null || snap.index === null || snap.view === null
-        ? <EmptyState snap={snap} store={store} />
-        : <Workspace snap={snap} store={store} actions={actions} palette={palette} model={snap.model} view={snap.view} shown={shown} />}
+      {picker
+        ? <TemplatePage snap={snap} store={store} actions={actions} closable={latest !== null} extra={latest === null ? <EmptyActions snap={snap} store={store} /> : null} />
+        : snap.model === null || snap.index === null || snap.view === null
+        ? <EmptyState snap={snap} />
+        : <Workspace snap={snap} store={store} actions={actions} palette={palette} model={snap.model} view={snap.view} shown={snap.file === null ? shown : null} readOnly={snap.file !== null} />}
       {snap.toast !== null && <div className={styles.toast} role="status">{snap.toast}</div>}
     </div>
   )
@@ -128,10 +147,11 @@ function Toolbar({ snap, store, shown, latest }: { snap: ViewerSnapshot; store: 
     store.setView({ t0: target.start - (snap.view.t0 - index.repetitions[i]!.start), t1: target.start - (snap.view.t0 - index.repetitions[i]!.start) + (snap.view.t1 - snap.view.t0) })
   }
   const limits = snap.state?.profile.limits ?? {}
+  const file = snap.file?.status === 'shown' ? snap.file : null
   return (
     <div className={styles.toolbar} role="toolbar" aria-label="Sequence viewer toolbar">
-      <span className={styles.chipBox}>seq <b>{snap.model?.seq ?? '—'}</b></span>
-      <label className={styles.chipBox}>
+      <span className={styles.chipBox} title={file === null ? 'Sequence name in element IDs' : undefined}>{file === null ? 'seq' : 'file'} <b>{file === null ? (snap.model?.seq ?? '—') : file.name}</b>{file !== null && <span className={styles.kindTag}>read-only</span>}</span>
+      {file === null && <label className={styles.chipBox}>
         rev
         <select
           className={styles.select}
@@ -147,7 +167,17 @@ function Toolbar({ snap, store, shown, latest }: { snap: ViewerSnapshot; store: 
         </select>
         {shown !== null && <span className={styles.kindTag}>{shown.kind}</span>}
         {snap.state?.building === true && <span className={styles.spinner} aria-label="Building" />}
-      </label>
+      </label>}
+      <button
+        type="button"
+        className={styles.chipBox}
+        title="Start from a template or from scratch; earlier revisions stay in the history"
+        disabled={snap.status !== 'ready'}
+        onClick={() => { store.closeFile(); store.setPicker(true) }}
+      >
+        ⊞ New…
+      </button>
+      <OpenSeqFile store={store} />
       <div className={styles.segmented}>
         <button type="button" onClick={() => { if (snap.model) store.setView({ t0: 0, t1: snap.model.duration }) }}>Fit all</button>
         <button type="button" onClick={() => { repetitionSpan(1) }}>1 TR</button>
@@ -157,7 +187,7 @@ function Toolbar({ snap, store, shown, latest }: { snap: ViewerSnapshot; store: 
       <button type="button" className={styles.plain} aria-label="Previous TR" title="Previous repetition ( [ )" onClick={() => { step(-1) }}>‹ TR</button>
       <button type="button" className={styles.plain} aria-label="Next TR" title="Next repetition ( ] )" onClick={() => { step(1) }}>TR ›</button>
       <span className={styles.spacer} />
-      {snap.state !== null && <ProfilePicker snap={snap} store={store} shown={shown} limits={limits} />}
+      {file === null && snap.state !== null && <ProfilePicker snap={snap} store={store} shown={shown} limits={limits} />}
       <button
         type="button"
         className={`${styles.chipBox} ${errors.length > 0 ? styles.bad : ''}`}
@@ -172,7 +202,7 @@ function Toolbar({ snap, store, shown, latest }: { snap: ViewerSnapshot; store: 
       >
         <span className={styles.dot} style={{ background: errors.length > 0 ? 'var(--bad)' : 'var(--ok)' }} /> timing {errors.length}
       </button>
-      {shown !== null && <a className={styles.chipBox} href={store.seqUrl(shown.rev)} download>⤓ .seq</a>}
+      {file === null && shown !== null && <a className={styles.chipBox} href={store.seqUrl(shown.rev)} download>⤓ .seq</a>}
     </div>
   )
 }
@@ -208,16 +238,156 @@ function ProfilePicker({ snap, store, shown, limits }: { snap: ViewerSnapshot; s
   )
 }
 
-function EmptyState({ snap, store }: { snap: ViewerSnapshot; store: ViewerStore }) {
-  if (snap.status === 'loading') return <div className={styles.empty}>Loading…</div>
-  if ((snap.state?.revisions.length ?? 0) > 0) return <div className={styles.empty}>Loading r{snap.state!.revisions.at(-1)!.rev}…</div>
+/**
+ * Display title of a sequence: its title, else its recipe's sequence name, else its ID.
+ * @param sequence - a sequence of the viewer state.
+ * @returns the label.
+ */
+export function sequenceTitle(sequence: Pick<ViewerSequence, 'id' | 'title' | 'seq'>): string {
+  return sequence.title ?? sequence.seq ?? sequence.id
+}
+
+type SequenceForm = { kind: 'new'; title: string; start: SequenceStart } | { kind: 'rename'; title: string } | { kind: 'delete' }
+
+/** The session's sequences as tabs: switch, add, rename and delete. */
+function SequenceTabs({ snap, store }: { snap: ViewerSnapshot; store: ViewerStore }) {
+  const [form, setForm] = useState<SequenceForm | null>(null)
+  const [busy, setBusy] = useState(false)
+  const state = snap.state
+  if (state === null) return null
+  const active = state.sequences.find(s => s.id === state.active)
+  const canCopy = (active?.latestRev ?? null) !== null
+  const run = async (action: () => Promise<boolean>) => {
+    setBusy(true)
+    try {
+      if (await action()) setForm(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault()
+    if (form === null || busy) return
+    switch (form.kind) {
+      case 'new': void run(() => store.createSequence(form.title, form.start)); break
+      case 'rename': if (active !== undefined) void run(() => store.renameSequence(active.id, form.title)); break
+      case 'delete': if (active !== undefined) void run(() => store.deleteSequence(active.id)); break
+    }
+  }
+  const onKey = (event: React.KeyboardEvent) => { if (event.key === 'Escape') setForm(null) }
   return (
-    <div className={styles.empty}>
-      <div className={styles.emptyTitle}>No sequence built yet</div>
-      <div className={styles.muted}>Ask in chat, for example “Build the 2D GRE and show me the excitation pulse”, or start from the bundled recipe.</div>
+    <>
+      <div className={styles.seqTabs} role="tablist" aria-label="Sequences in this session">
+        {state.sequences.map(sequence => (
+          <button
+            key={sequence.id}
+            type="button"
+            role="tab"
+            aria-selected={sequence.id === state.active}
+            className={sequence.id === state.active ? styles.seqTabOn : styles.seqTab}
+            title={`${sequence.id}${sequence.latestRev === null ? ' · not built yet' : ` · r${sequence.latestRev}`}`}
+            disabled={busy}
+            onClick={() => { if (sequence.id !== state.active) void run(() => store.selectSequence(sequence.id)) }}
+            onDoubleClick={() => { if (sequence.id === state.active) setForm({ kind: 'rename', title: sequenceTitle(sequence) }) }}
+          >
+            <span className={styles.seqTabName}>{sequenceTitle(sequence)}</span>
+            <span className={styles.faint}>{sequence.latestRev === null ? '—' : `r${sequence.latestRev}`}</span>
+            {sequence.building && <span className={styles.spinner} aria-label="Building" />}
+          </button>
+        ))}
+        <button
+          type="button"
+          className={styles.plain}
+          title="New sequence"
+          aria-label="New sequence"
+          disabled={busy}
+          onClick={() => { setForm({ kind: 'new', title: `Sequence ${state.sequences.length + 1}`, start: canCopy ? 'copy' : 'recipe' }) }}
+        >＋ New</button>
+        <span className={styles.spacer} />
+        <button type="button" className={styles.plain} disabled={busy || active === undefined} onClick={() => { if (active) setForm({ kind: 'rename', title: sequenceTitle(active) }) }}>Rename</button>
+        <button type="button" className={styles.plain} disabled={busy || state.sequences.length < 2} title={state.sequences.length < 2 ? 'A session keeps at least one sequence' : 'Delete the active sequence'} onClick={() => { setForm({ kind: 'delete' }) }}>Delete</button>
+      </div>
+      {form !== null && (
+        <form className={styles.seqForm} onSubmit={submit} onKeyDown={onKey} aria-label={form.kind === 'new' ? 'New sequence' : form.kind === 'rename' ? 'Rename sequence' : 'Delete sequence'}>
+          {form.kind === 'delete'
+            ? <span>Delete <b>{active === undefined ? '' : sequenceTitle(active)}</b>? Its history stays in the session log.</span>
+            : (
+              <label className={styles.seqField}>
+                {form.kind === 'new' ? 'Title' : 'New title'}
+                <input
+                  className={styles.input}
+                  value={form.title}
+                  maxLength={80}
+                  autoFocus
+                  onChange={(event) => { setForm({ ...form, title: event.target.value }) }}
+                />
+              </label>
+            )}
+          {form.kind === 'new' && (
+            <div className={styles.segmented} role="radiogroup" aria-label="Start from">
+              {([['copy', 'Copy current'], ['recipe', 'gre2d defaults'], ['empty', 'Empty']] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={form.start === value}
+                  className={form.start === value ? styles.segOn : undefined}
+                  disabled={value === 'copy' && !canCopy}
+                  onClick={() => { setForm({ ...form, start: value }) }}
+                >{label}</button>
+              ))}
+            </div>
+          )}
+          <span className={styles.spacer} />
+          <button type="submit" className={styles.primary} disabled={busy || (form.kind !== 'delete' && form.title.trim() === '')}>
+            {form.kind === 'new' ? (busy ? 'Creating…' : 'Create') : form.kind === 'rename' ? 'Save' : 'Delete'}
+          </button>
+          <button type="button" className={styles.plain} onClick={() => { setForm(null) }}>Cancel</button>
+        </form>
+      )}
+    </>
+  )
+}
+
+/** Choose a `.seq` file to render read-only. */
+function OpenSeqFile({ store, primary = false }: { store: ViewerStore; primary?: boolean }) {
+  const input = useRef<HTMLInputElement | null>(null)
+  return (
+    <>
+      <button type="button" className={primary ? styles.primary : styles.chipBox} title="Render a .seq file read-only; it is not added to the session" onClick={() => { input.current?.click() }}>
+        Open .seq…
+      </button>
+      <input
+        ref={input}
+        type="file"
+        accept=".seq"
+        hidden
+        aria-label="Open .seq file"
+        onChange={(event) => {
+          const chosen = event.target.files?.[0]
+          event.target.value = ''
+          if (chosen !== undefined) void store.openFile(chosen)
+        }}
+      />
+    </>
+  )
+}
+
+/** Loading placeholders while the session's sequence (or an uploaded file) is on its way. */
+function EmptyState({ snap }: { snap: ViewerSnapshot }) {
+  if (snap.file?.status === 'reading') return <div className={styles.empty}>Reading {snap.file.name}…</div>
+  if ((snap.state?.revisions.length ?? 0) > 0) return <div className={styles.empty}>Loading r{snap.state!.revisions.at(-1)!.rev}…</div>
+  return <div className={styles.empty}>Loading…</div>
+}
+
+/** Quick actions on the template page while the session has no sequence. */
+function EmptyActions({ snap, store }: { snap: ViewerSnapshot; store: ViewerStore }) {
+  return (
+    <div className={styles.emptyActions}>
       <button type="button" className={styles.primary} disabled={snap.state?.building === true || snap.status !== 'ready'} onClick={() => { void store.buildDefault() }}>
         {snap.state?.building === true ? 'Building…' : 'Build gre2d with defaults'}
       </button>
+      <OpenSeqFile store={store} />
     </div>
   )
 }
@@ -235,9 +405,13 @@ function FailureBanner({ failure, actions }: { failure: NonNullable<ViewerSnapsh
   )
 }
 
-interface WorkspaceProps { snap: ViewerSnapshot; store: ViewerStore; actions: ViewerActions; palette: Palette; model: SequenceModel; view: Viewport; shown: RevisionRecord | null }
+interface WorkspaceProps {
+  snap: ViewerSnapshot; store: ViewerStore; actions: ViewerActions; palette: Palette; model: SequenceModel; view: Viewport; shown: RevisionRecord | null
+  /** An uploaded `.seq` file: its elements are not in the session, so nothing can be referenced in chat. */
+  readOnly: boolean
+}
 
-function Workspace({ snap, store, actions, palette, model, view, shown }: WorkspaceProps) {
+function Workspace({ snap, store, actions, palette, model, view, shown, readOnly }: WorkspaceProps) {
   const index = snap.index!
   const [plotRef, plotSize] = useSize<HTMLDivElement>()
   const [overviewRef, overviewSize] = useSize<HTMLDivElement>()
@@ -345,8 +519,15 @@ function Workspace({ snap, store, actions, palette, model, view, shown }: Worksp
     setBand(null)
     if (d.moved) return
     const rect = canvas.current!.getBoundingClientRect()
-    const hit = hitTest(drawInput, event.clientX - rect.left, event.clientY - rect.top, event.shiftKey || event.altKey)
+    const x = event.clientX - rect.left
+    const y = event.clientY - rect.top
+    const hit = hitTest(drawInput, x, y, event.shiftKey || event.altKey)
     store.select(hit?.id ?? null)
+    // A left click on an ADC event also shows that readout's k-space trajectory.
+    if (event.button === 0 && hit?.row === 'adc' && hit.id !== null) {
+      const readout = hitTest(drawInput, x, y, true)
+      if (readout?.id) actions.openTrajectory(readout.id)
+    }
   }
   const onDoubleClick = (event: React.MouseEvent) => {
     const rect = canvas.current!.getBoundingClientRect()
@@ -360,7 +541,7 @@ function Workspace({ snap, store, actions, palette, model, view, shown }: Worksp
     const center = (view.t0 + view.t1) / 2
     switch (event.key) {
       case 'Escape': store.select(null); break
-      case 'r': case 'R': if (snap.selection) actions.reference(snap.selection, snap.pinnedRev); break
+      case 'r': case 'R': if (snap.selection && !readOnly) actions.reference(snap.selection, snap.pinnedRev); break
       case '+': case '=': store.setView({ t0: center - span / 4, t1: center + span / 4 }); break
       case '-': case '_': store.setView({ t0: center - span, t1: center + span }); break
       case 'ArrowLeft': store.setView({ t0: view.t0 - span / 8, t1: view.t1 - span / 8 }); break
@@ -389,7 +570,7 @@ function Workspace({ snap, store, actions, palette, model, view, shown }: Worksp
   const rep = index.repetitionAt((view.t0 + view.t1) / 2)
 
   return (
-    <div className={styles.workspace} onKeyDown={onKeyDown} tabIndex={0} aria-label="Sequence tracks; click to select, R to reference in chat">
+    <div className={styles.workspace} onKeyDown={onKeyDown} tabIndex={0} aria-label={readOnly ? 'Sequence tracks of an uploaded file; click to select' : 'Sequence tracks; click to select, R to reference in chat'}>
       <div className={styles.overviewHead}>
         <span>Overview · {index.repetitions.length} repetitions · {formatDuration(index.duration)}</span>
         <span className={styles.mono}>viewing {formatTime(view.t0)}–{formatTime(view.t1)} · {index.repetitions[rep]?.label}</span>
@@ -454,7 +635,7 @@ function Workspace({ snap, store, actions, palette, model, view, shown }: Worksp
         <span>t = {cursor === null ? '—' : formatTime(cursor, 1e-6)}</span>
         {readout.map(([c, v]) => <span key={c}><span style={{ color: `var(--${c})` }}>{c === 'rf' ? 'RF' : c.replace('g', 'G')}</span> {c === 'adc' ? (v > 0 ? 'on' : 'off') : `${v.toFixed(c === 'rf' ? 2 : 1)}${c === 'rf' ? ' µT' : c === 'gx' ? ' mT/m' : ''}`}</span>)}
       </div>
-      {snap.selection !== null && <Inspector snap={snap} store={store} actions={actions} model={model} shown={shown} view={view} />}
+      {snap.selection !== null && <Inspector snap={snap} store={store} actions={actions} model={model} shown={shown} view={view} readOnly={readOnly} />}
       <ul className={styles.srOnly} aria-label="Sequence roles">
         {model.roles.map(r => <li key={r.id}><button type="button" onClick={() => { store.select(r.id); store.frame(r.id) }}>{r.id}</button></li>)}
       </ul>
@@ -529,7 +710,25 @@ function varying(events: SequenceEvent[]): [string, ReactNode][] {
   return rows
 }
 
-function Inspector({ snap, store, actions, model, shown, view }: { snap: ViewerSnapshot; store: ViewerStore; actions: ViewerActions; model: SequenceModel; shown: RevisionRecord | null; view: Viewport }) {
+/**
+ * The ID to show in the trajectory tab for a selection that holds readouts: an ADC event (instance or
+ * role-level) as is, a block or role by its ADC.
+ * @param model - shown model.
+ * @param id - selected element ID.
+ * @returns the readout focus ID, or null when the selection samples no k-space.
+ */
+export function readoutOf(model: SequenceModel, id: string): string | null {
+  const found = resolve(model, id)
+  if (found.status !== 'ok') return null
+  switch (found.kind) {
+    case 'event': return found.element.kind === 'adc' ? id : null
+    case 'role-event': return found.element.channel === 'adc' ? id : null
+    case 'block': case 'role': return model.events.some(e => e.role === found.element.role && e.channel === 'adc') ? id : null
+    default: return null
+  }
+}
+
+function Inspector({ snap, store, actions, model, shown, view, readOnly }: { snap: ViewerSnapshot; store: ViewerStore; actions: ViewerActions; model: SequenceModel; shown: RevisionRecord | null; view: Viewport; readOnly: boolean }) {
   const id = snap.selection!
   const [tab, setTab] = useState<'properties' | 'changes' | 'timing'>('properties')
   const [parent, setParent] = useState<SequenceModel | null>(null)
@@ -566,7 +765,8 @@ function Inspector({ snap, store, actions, model, shown, view }: { snap: ViewerS
         <span className={styles.spacer} />
         <button type="button" className={styles.plain} onClick={() => { store.frame(id) }}>Zoom to</button>
         <button type="button" className={styles.plain} onClick={() => { store.select(id.replace(/@.*$/, '')) }}>All instances</button>
-        <button type="button" className={styles.primary} onClick={() => { actions.reference(id, snap.pinnedRev) }}>Reference in chat <kbd>R</kbd></button>
+        {readoutOf(model, id) !== null && <button type="button" className={styles.plain} onClick={() => { actions.openTrajectory(readoutOf(model, id)!) }}>k-space trajectory</button>}
+        {!readOnly && <button type="button" className={styles.primary} onClick={() => { actions.reference(id, snap.pinnedRev) }}>Reference in chat <kbd>R</kbd></button>}
         <button type="button" className={styles.plain} aria-label="Close inspector" onClick={() => { store.select(null) }}>✕</button>
       </div>
       {found.status === 'gone'
@@ -588,7 +788,9 @@ function Inspector({ snap, store, actions, model, shown, view }: { snap: ViewerS
               )}
               {tab === 'changes' && (
                 <div className={styles.changes}>
-                  {shown === null || shown.parent === null
+                  {readOnly
+                    ? <span className={styles.muted}>An uploaded .seq file has no revision history.</span>
+                    : shown === null || shown.parent === null
                     ? <span className={styles.muted}>r{shown?.rev} is the first revision.</span>
                     : <>
                       <div>r{shown.parent} → r{shown.rev} ({shown.kind}): {shown.cause}</div>
@@ -612,9 +814,11 @@ function Inspector({ snap, store, actions, model, shown, view }: { snap: ViewerS
             <div className={styles.source}>
               <div className={styles.sourceHead}>
                 <span>Recipe source{span ? ` · ${model.recipe.file ?? 'recipe.py'}:${span.startLine}${span.endLine !== span.startLine ? `–${span.endLine}` : ''}` : ''}</span>
-                <span className={styles.faint}>read-only · <button type="button" className={styles.linkButton} onClick={() => { actions.reference(id, snap.pinnedRev) }}>Discuss in chat</button></span>
+                {!readOnly && <span className={styles.faint}>read-only · <button type="button" className={styles.linkButton} onClick={() => { actions.reference(id, snap.pinnedRev) }}>Discuss in chat</button></span>}
               </div>
-              {lines === null || span === null
+              {readOnly
+                ? <div className={styles.muted}>An uploaded .seq file has no recipe. Roles are derived from block contents.</div>
+                : lines === null || span === null
                 ? <div className={styles.muted}>{span === null ? 'No recipe lines for this element.' : 'Loading…'}</div>
                 : (
                   <pre className={styles.code}>

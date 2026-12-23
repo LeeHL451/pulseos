@@ -23,7 +23,7 @@ def test_tools_and_z_spectrum(tmp_path: Path, seq_text: str) -> None:
     seen: list[tuple[float, float | None]] = []
 
     async def body(client: ClientSession):
-        assert {t.name for t in (await client.list_tools()).tools} == {"engine_info", "list_phantoms", "simulate"}
+        assert {t.name for t in (await client.list_tools()).tools} == {"engine_info", "list_phantoms", "phantom_scout", "simulate"}
         info = (await client.call_tool("engine_info", {})).structuredContent
         phantoms = (await client.call_tool("list_phantoms", {})).structuredContent["phantoms"]
 
@@ -145,7 +145,7 @@ def test_mt_point_needs_an_offset_far_from_water(tmp_path: Path) -> None:
     assert markers["MT"]["z"] < plain_z - 0.01
 
 
-def test_brain_phantom_stores_a_spectrum_per_tissue_and_the_tissue_maps(tmp_path: Path, seq_text: str) -> None:
+def test_brain_phantom_stores_a_spectrum_per_tissue_and_the_slice_maps(tmp_path: Path, seq_text: str) -> None:
     out = tmp_path / "out"
     phantoms = small_brain(tmp_path / "phantoms")
     water = (PARAMS_NO_AMIDE.replace("f: 1.0, t1: 1.3, t2: 0.075", "f: 0.5, t1: 4.0, t2: 2.0")
@@ -167,10 +167,12 @@ def test_brain_phantom_stores_a_spectrum_per_tissue_and_the_tissue_maps(tmp_path
     reply = brain.structuredContent
     assert reply["spectrum"]["tissues"] == ["csf", "fat", "gm", "vessels", "wm"] and reply["spectrum"]["meanOf"] == ["gm", "wm"]
     assert reply["parts"]["tissues"]["shape"] == [5, len(OFFSETS) - 1]
-    assert reply["parts"]["maps"]["shape"] == [5, 2, 6, 6]
+    # The sequence is 2D, so one slab of the two z planes is simulated (the default: the middle of the brain, plane z = 1).
+    assert reply["parts"]["maps"]["shape"] == [5, 1, 6, 6]
+    assert reply["slice"] == {"orientation": "axial", "position": 1.0, "thickness": 2.0, "fov": [12.0, 12.0]}
     folder = out / key("brain")
     tissue_z = np.fromfile(folder / "tissues.f32", "<f4").reshape(5, -1)
-    maps = np.fromfile(folder / "maps.f32", "<f4").reshape(5, 2, 6, 6)
+    maps = np.fromfile(folder / "maps.f32", "<f4").reshape(5, 1, 6, 6)
     mean = spectrum(out, key("brain"))
     offsets = mean[0]
     apt = int(np.argmin(np.abs(offsets - 3.5)))

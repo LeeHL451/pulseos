@@ -17,6 +17,9 @@ importers:
       diff:
         specifier: link:./dsh/node_modules/diff
         version: link:dsh/node_modules/diff
+      js-yaml:
+        specifier: link:./dsh/node_modules/js-yaml
+        version: link:dsh/node_modules/js-yaml
       oxlint:
         specifier: 1.81.0
         version: 1.81.0

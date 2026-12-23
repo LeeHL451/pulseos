@@ -16,7 +16,7 @@ export type PixelMode = 'magnitude' | 'phase' | 'log'
  * @param mode - mapping.
  * @returns `rows * cols * 4` bytes.
  */
-export function pixels(array: PartArray, mode: PixelMode): Uint8ClampedArray {
+export function pixels(array: PartArray, mode: PixelMode, [low, high]: [number, number] = [0, 1]): Uint8ClampedArray {
   const n = array.rows * array.cols
   const out = new Uint8ClampedArray(n * 4)
   const mag = new Float32Array(n)
@@ -33,7 +33,8 @@ export function pixels(array: PartArray, mode: PixelMode): Uint8ClampedArray {
     else if (mode === 'magnitude') v = mag[i]! / peak
     else if (mode === 'log') v = Math.log1p(1e4 * mag[i]! / peak) / logScale
     else v = mag[i]! < 0.05 * peak ? 0 : (Math.atan2(array.data[2 * i + 1]!, array.data[2 * i]!) + Math.PI) / (2 * Math.PI)
-    const g = Math.round(v * 255)
+    const masked = peak === 0 || (mode === 'phase' && mag[i]! < 0.05 * peak)
+    const g = masked ? 0 : Math.round((v - low) / (high - low) * 255)
     out[4 * i] = g
     out[4 * i + 1] = g
     out[4 * i + 2] = g
@@ -117,7 +118,10 @@ export interface TissueSpectra {
   maps: PartArray
 }
 
-/** Grid size of the maps: `[nx, ny, nz]`. */
+/**
+ * Grid size of the maps: `[nx, ny, nz]` from the `[T, nz, ny, nx]` shape. Not tied to an
+ * orientation: a one-slice result is `[T, 1, nv, nu]`, so nx is u, ny is v and nz is 1.
+ */
 export function mapDims(parts: TissueSpectra): [number, number, number] {
   const shape = parts.maps.shape ?? []
   if (shape.length !== 4) throw new Error(`a maps part has 4 axes, got ${shape.length}`)
@@ -157,11 +161,11 @@ export function voxelSpectrum(spectrum: Spectrum, parts: TissueSpectra, voxel: [
   return { offsets: spectrum.offsets, z, asym: mtrAsym(spectrum.offsets, z) }
 }
 
-/** One axial slice of a CEST map: Z (or MTRasym) per voxel at one offset, NaN outside the object. */
+/** One slice (the z index of the maps) of a CEST map: Z (or MTRasym) per voxel at one offset, NaN outside the object. */
 export interface CestMap { nx: number; ny: number; values: Float32Array; range: [number, number] }
 
 /**
- * Z at one offset (or MTRasym at it) for every voxel of one axial slice.
+ * Z at one offset (or MTRasym at it) for every voxel of one slice of the maps.
  * @param spectrum - the run's reported spectrum.
  * @param parts - tissue parts.
  * @param slice - z index.
@@ -204,7 +208,7 @@ export function cestMap(spectrum: Spectrum, parts: TissueSpectra, slice: number,
 }
 
 /**
- * The slice with the most weight in the given tissues: a default slice through the brain.
+ * The slice (z index of the maps) with the most weight in the given tissues: a default slice through the brain of a whole-volume result.
  * @param parts - tissue parts.
  * @param tissues - indices of the tissues to weigh; all when empty.
  * @returns the z index.
@@ -226,6 +230,30 @@ export function busiestSlice(parts: TissueSpectra, tissues: number[]): number {
     }
   }
   return best
+}
+
+/**
+ * The largest box of a given aspect ratio that fits in an available box.
+ * @param avail - available width and height in pixels.
+ * @param aspect - width over height of the picture.
+ * @returns whole-pixel width and height.
+ */
+export function fitAspect(avail: { width: number; height: number }, aspect: number): { width: number; height: number } {
+  const width = Math.floor(Math.max(0, Math.min(avail.width, avail.height * aspect)))
+  return { width, height: Math.floor(width / aspect) }
+}
+
+/**
+ * The voxel of a map under a point of its canvas; row 0 of the map is drawn at the bottom.
+ * @param map - the map's grid size.
+ * @param point - pixel position inside the canvas.
+ * @param canvas - canvas size in pixels.
+ * @returns the `[x, y]` voxel, or undefined outside the canvas.
+ */
+export function voxelAtPoint(map: { nx: number; ny: number }, point: { x: number; y: number }, canvas: { width: number; height: number }): [number, number] | undefined {
+  const x = Math.floor(point.x / canvas.width * map.nx)
+  const y = map.ny - 1 - Math.floor(point.y / canvas.height * map.ny)
+  return x < 0 || y < 0 || x >= map.nx || y >= map.ny ? undefined : [x, y]
 }
 
 /** One plotted point: its pixel position, its values, and its index in acquisition order. */
@@ -276,4 +304,37 @@ export function spectrumTrace(spectrum: Spectrum, curve: SpectrumCurve, box: { w
 export function num(value: number): string {
   if (value === 0) return '0'
   return Math.abs(value) >= 1e4 || Math.abs(value) < 1e-2 ? value.toExponential(2) : Number(value.toPrecision(3)).toString()
+}
+
+/**
+ * One slice of a stacked complex part (`[S, rows, cols]`, a result of several slices) as a 2D part; a 2D part is returned as it is.
+ * @param array - decoded part.
+ * @param index - slice index.
+ * @returns the slice.
+ */
+export function sliceOf(array: PartArray, index: number): PartArray {
+  const shape = array.shape ?? [array.rows, array.cols]
+  if (shape.length < 3) return array
+  const [count, rows, cols] = shape as [number, number, number]
+  const s = Math.min(count - 1, Math.max(0, index))
+  return { rows, cols, shape: [rows, cols], data: array.data.subarray(2 * s * rows * cols, 2 * (s + 1) * rows * cols) }
+}
+
+/**
+ * Magnitude, or phase masked to NaN below 5% of the peak magnitude, of a complex array.
+ * @param array - interleaved re/im values.
+ * @param phase - phase instead of magnitude.
+ * @returns one value per element.
+ */
+export function complexValues(array: Float32Array, phase: boolean): Float32Array {
+  const n = array.length / 2
+  const out = new Float32Array(n)
+  let peak = 0
+  for (let i = 0; i < n; i++) {
+    out[i] = Math.hypot(array[2 * i]!, array[2 * i + 1]!)
+    if (out[i]! > peak) peak = out[i]!
+  }
+  if (!phase) return out
+  for (let i = 0; i < n; i++) out[i] = out[i]! < 0.05 * peak ? Number.NaN : Math.atan2(array[2 * i + 1]!, array[2 * i]!)
+  return out
 }

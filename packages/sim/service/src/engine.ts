@@ -5,10 +5,11 @@
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import {
-  parseEngineInfo, parsePhantoms, parseSimulateReply, SIM_TOOLS,
-  type EngineInfo, type EngineStatus, type PhantomInfo, type Progress, type SimulateArgs, type SimulateReply,
+  parseEngineInfo, parsePhantoms, parseScoutReply, parseSimulateReply, SIM_TOOLS,
+  type EngineInfo, type EngineStatus, type PhantomInfo, type Progress, type ScoutArgs, type ScoutReply, type SimulateArgs, type SimulateReply,
 } from '@pulseos/sim-protocol'
 import type { LaunchSpec } from './launch.ts'
+import type { SetupProgress } from './provision.ts'
 
 
 /** The engine could not be started or reached. */
@@ -22,6 +23,16 @@ export class EngineToolError extends Error {
 }
 
 
+/** The structured content of a tool result; an error result throws {@link EngineToolError} with the engine's message. */
+function toolResult(result: { isError?: boolean | undefined; content?: unknown; structuredContent?: unknown }): unknown {
+  if (result.isError === true) {
+    // Python FastMCP prefixes every error with "Error executing tool <name>: "; the rest is the engine's message.
+    const text = ((result.content ?? []) as { type: string; text?: string }[]).map(c => c.text ?? '').join('\n').trim().replace(/^Error executing tool \S+: /, '')
+    throw new EngineToolError(text || 'the engine reported an error')
+  }
+  return result.structuredContent
+}
+
 interface Live { client: Client; transport: StdioClientTransport; info: EngineInfo; phantoms: PhantomInfo[] }
 
 const STDERR_TAIL = 4000
@@ -29,17 +40,22 @@ const STDERR_TAIL = 4000
 export class EngineConnection {
   private live: Promise<Live> | undefined
   private idleTimer: ReturnType<typeof setTimeout> | undefined
+  /** Aborts the launch (and its setup) in flight; undefined once the process is being started. */
+  private launching: AbortController | undefined
   private busy = 0
   private stderr = ''
   status: EngineStatus = 'stopped'
   error: string | null = null
+  /** The running setup step; non-null only in status `setup`. */
+  setup: SetupProgress | null = null
   info: EngineInfo | null = null
   phantoms: PhantomInfo[] | null = null
 
   constructor(
     readonly id: string,
-    private readonly spec: () => LaunchSpec,
-    private readonly options: { connectTimeoutMs: number; idleShutdownMs: number; onChange?: () => void; prepare?: () => Promise<void> },
+    /** Prepare and describe the process: first-run setup (reported through `onSetup`, stopped by `signal`), then its command. */
+    private readonly launch: (io: { signal: AbortSignal; onSetup: (progress: SetupProgress) => void }) => Promise<LaunchSpec>,
+    private readonly options: { connectTimeoutMs: number; idleShutdownMs: number; onChange?: () => void },
   ) {}
 
   /** Start the engine (if needed) and return its identity and phantoms. */
@@ -55,9 +71,24 @@ export class EngineConnection {
 
   private async open(): Promise<Live> {
     this.set('starting', null)
-    // E.g. create the result directory: Docker would create a missing mount source owned by root.
-    await this.options.prepare?.()
-    const spec = this.spec()
+    const launching = new AbortController()
+    this.launching = launching
+    let spec: LaunchSpec
+    try {
+      spec = await this.launch({ signal: launching.signal, onSetup: (progress) => { this.setup = progress; this.set('setup', null) } })
+    } catch (error) {
+      this.launching = undefined
+      if (launching.signal.aborted) {
+        // Cancelled: not a failure of the engine.
+        this.set('stopped', null)
+        throw error
+      }
+      const message = error instanceof EngineUnavailableError ? error.message : `could not start the ${this.id} engine: ${(error as Error).message}`
+      this.set('unavailable', message)
+      throw error instanceof EngineUnavailableError ? error : new EngineUnavailableError(message, { cause: error })
+    }
+    this.launching = undefined
+    this.set('starting', null)
     const transport = new StdioClientTransport({ command: spec.command, args: spec.args, env: spec.env, stderr: 'pipe' })
     this.stderr = ''
     transport.stderr?.on('data', (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString()).slice(-STDERR_TAIL) })
@@ -94,9 +125,15 @@ export class EngineConnection {
     return tail === '' ? '' : `\n${tail}`
   }
 
+  /** Stop the launch in flight, e.g. a first-run download the user cancelled; the engine goes back to `stopped`. */
+  cancelSetup(): void {
+    this.launching?.abort(new Error('cancelled'))
+  }
+
   private set(status: EngineStatus, error: string | null): void {
     this.status = status
     this.error = error
+    if (status !== 'setup') this.setup = null
     this.options.onChange?.()
   }
 
@@ -125,12 +162,27 @@ export class EngineConnection {
         maxTotalTimeout: options.timeoutMs,
         onprogress: (p) => { options.onprogress({ done: p.progress, total: p.total ?? null, message: p.message ?? null }) },
       })
-      if (result.isError === true) {
-        // Python FastMCP prefixes every error with "Error executing tool <name>: "; the rest is the engine's message.
-        const text = (result.content as { type: string; text?: string }[]).map(c => c.text ?? '').join('\n').trim().replace(/^Error executing tool \S+: /, '')
-        throw new EngineToolError(text || 'the engine reported an error')
-      }
-      return parseSimulateReply(result.structuredContent)
+      return parseSimulateReply(toolResult(result))
+    } finally {
+      this.busy--
+      this.touch()
+    }
+  }
+
+  /**
+   * Store the scout of a 3D phantom (the optional `phantom_scout` tool).
+   * @param args - phantom and result key.
+   * @param timeoutMs - deadline of the call.
+   * @returns the checked reply, or undefined when the engine has no such tool.
+   */
+  async scout(args: ScoutArgs, timeoutMs: number): Promise<ScoutReply | undefined> {
+    const live = await this.connect()
+    this.busy++
+    clearTimeout(this.idleTimer)
+    try {
+      const { tools } = await live.client.listTools()
+      if (!tools.some(tool => tool.name === SIM_TOOLS.scout)) return undefined
+      return parseScoutReply(toolResult(await live.client.callTool({ name: SIM_TOOLS.scout, arguments: { ...args } }, { timeout: timeoutMs })))
     } finally {
       this.busy--
       this.touch()
@@ -140,6 +192,7 @@ export class EngineConnection {
   /** Stop the engine process. */
   async close(reason: 'idle' | 'dispose' = 'dispose'): Promise<void> {
     clearTimeout(this.idleTimer)
+    this.launching?.abort(new Error('the simulation service stopped'))
     const live = this.live
     this.live = undefined
     if (live !== undefined) {

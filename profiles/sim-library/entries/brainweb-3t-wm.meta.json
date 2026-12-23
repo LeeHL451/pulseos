@@ -22,5 +22,6 @@
       "brainweb-axial"
     ]
   },
+  "exchangePools": 0,
   "notes": "Numbers copied unchanged from MRzero-Core 1.6.0 so MRzero results do not change: T1 0.83 s, T2 0.075 s, PD 0.7. The source file names no literature for the density values. MRzero's T2' and ADC for this tissue have no pulseq-cest field and are not carried here."
 }

@@ -2,13 +2,22 @@
  * `ctx.pulseSeq`: builds PulseOS sequences in a confined Python process, records every build in the
  * session log as plugin records, and stores the resulting models by content address.
  *
- * Session state is a projection over four record types (see `@pulseos/seq-protocol`):
- * `plugin:pulseos/recipe` (a recipe version with its full source), `plugin:pulseos/revision` (one
- * successful build), `plugin:pulseos/build-failed` and `plugin:pulseos/profile` (the session's
- * scanner profile). The current recipe and parameters are those of the latest revision; a failed
- * build changes neither.
+ * Hierarchy: a DSH workspace (one directory) is one PulseOS project; its sessions are the
+ * project's working threads, and each session holds one or more named sequences, each with its own
+ * revision history. One sequence is active; builds, tools and the viewer act on it unless a call
+ * names another.
+ *
+ * Session state is a projection over five record types (see `@pulseos/seq-protocol`):
+ * `plugin:pulseos/sequence` (create, select, rename, delete a sequence), `plugin:pulseos/recipe` (a
+ * recipe version with its full source, shared across sequences by hash), `plugin:pulseos/revision`
+ * (one successful build of one sequence), `plugin:pulseos/build-failed` and `plugin:pulseos/profile`
+ * (the session's scanner profile, shared by all its sequences). A sequence's current recipe and
+ * parameters are those of its latest revision; a failed build changes neither. Records without a
+ * `sequence` field (sessions from before multi-sequence support) belong to the default sequence
+ * `main`, so old sessions load as a project with one sequence.
  * @module @pulseos/seq-service
  */
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,9 +31,11 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import type { ScannerProfile } from '@pulseos/scanner-profile'
 import {
-  BUILD_FAILED_RECORD, isName, paramChanges, PROFILE_RECORD, RECIPE_RECORD, REVISION_RECORD, roleDiff,
+  BUILD_FAILED_RECORD, DEFAULT_SEQUENCE, isName, paramChanges, PROFILE_RECORD, RECIPE_RECORD, REVISION_RECORD, roleDiff, SEQUENCE_RECORD,
+  sequenceOf,
   type Author, type BuildError, type BuildFailedRecord, type ProfileRecord, type RecipeRecord, type RevisionKind, type RevisionRecord,
-  type SequenceModel,
+  type SequenceModel, type SequenceRecord,
+  type SequenceTemplate,
 } from '@pulseos/seq-protocol'
 import { runBuild } from './runner.ts'
 import { ModelStore, ModelUnavailableError, sha256 } from './store.ts'
@@ -41,6 +52,8 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:pulseos/build-failed': BuildFailedRecord
     /** The session selected a scanner profile. */
     'plugin:pulseos/profile': ProfileRecord
+    /** A sequence was created, selected, renamed or deleted. */
+    'plugin:pulseos/sequence': SequenceRecord
   }
 }
 
@@ -51,8 +64,9 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/** Per-session sequence state folded from the session log. */
+/** State of one sequence: its revisions and last failure, with the session's recipes. */
 export interface SequenceState {
+  /** Recipes of the whole session by hash (shared by all sequences). */
   recipes: Record<string, RecipeRecord>
   revisions: RevisionRecord[]
   lastFailure: (BuildFailedRecord & { afterRev: number | null }) | null
@@ -60,11 +74,56 @@ export interface SequenceState {
   profileId: string | null
 }
 
-const EMPTY: SequenceState = { recipes: {}, revisions: [], lastFailure: null, profileId: null }
+/** One sequence of a session. */
+export interface SequenceEntry {
+  id: string
+  /** Display title; null for the default sequence until renamed (shown by its recipe's sequence name). */
+  title: string | null
+  revisions: RevisionRecord[]
+  lastFailure: (BuildFailedRecord & { afterRev: number | null }) | null
+}
+
+/** All sequences of a session, folded from the session log. */
+export interface SessionSequences {
+  recipes: Record<string, RecipeRecord>
+  sequences: Record<string, SequenceEntry>
+  /** Listed sequences in creation order; deleted sequences are absent. */
+  order: string[]
+  /** The active sequence; always an element of {@link order}. */
+  active: string
+  /** Scanner profile the session selected for all its sequences; null uses the configured default. */
+  profileId: string | null
+}
+
+/** Summary of a sequence for lists (viewer, tools). */
+export interface SequenceSummary {
+  id: string
+  title: string | null
+  /** Sequence name of the latest revision (the recipe's name), or null before the first build. */
+  seq: string | null
+  latestRev: number | null
+  active: boolean
+}
+
+const emptyEntry = (id: string, title: string | null): SequenceEntry => ({ id, title, revisions: [], lastFailure: null })
+const EMPTY: SessionSequences = {
+  recipes: {}, sequences: { [DEFAULT_SEQUENCE]: emptyEntry(DEFAULT_SEQUENCE, null) }, order: [DEFAULT_SEQUENCE], active: DEFAULT_SEQUENCE,
+  profileId: null,
+}
 const PROJECTION_KEY = 'pulseosSequence'
+
+/** A sequence operation is not valid in the session's current state (unknown or duplicate ID, last sequence). */
+export class SequenceRequestError extends Error {
+  override name = 'SequenceRequestError'
+}
+
+/** Longest sequence title accepted. */
+const MAX_TITLE = 80
 
 /** What a build should use. Unset fields come from the current revision. */
 export interface BuildRequest {
+  /** Sequence to build; default the active sequence. */
+  sequence?: string
   /** Why this build happens, in the requester's words; shown in revision lists. */
   cause: string
   author: Author
@@ -76,7 +135,19 @@ export interface BuildRequest {
   bundled?: string
   /** Rebuild this earlier revision's recipe and parameters as a new revision. */
   restore?: number
+  /** Start from another sequence's revision (recipe and parameters); used to duplicate a sequence. */
+  copyFrom?: { sequence: string; rev?: number }
 }
+
+/** What {@link PulseSeqService.createSequence} should create. */
+export interface CreateSequenceRequest {
+  /** Display title; the ID is derived from it. */
+  title: string
+  author: Author
+}
+
+/** Outcome of reading a `.seq` file: its model, or why it could not be read. */
+export type ReadOutcome = { ok: true; model: SequenceModel } | { ok: false; error: BuildError }
 
 export type BuildOutcome =
   | { ok: true; revision: RevisionRecord; model: SequenceModel }
@@ -86,7 +157,7 @@ export type BuildOutcome =
 export interface Config {
   /** Python interpreter of the `pulseos-seq` environment. */
   python: string
-  /** Directory holding the bundled recipes (`<name>.py`). */
+  /** Directory holding the bundled recipes (`<name>.py`) and the template catalogue `templates.json`. */
   recipeDirectory: string
   /** Directory for stored models and `.seq` files. */
   dataDir: string
@@ -123,8 +194,11 @@ export class PulseSeqService extends Service {
   })
 
   private readonly store: ModelStore
-  private projection: ProjectionHandle<SequenceState> | undefined
+  private catalogue: SequenceTemplate[] | undefined
+  private projection: ProjectionHandle<SessionSequences> | undefined
   private readonly queues = new Map<string, Promise<unknown>>()
+  /** Per session: number of queued or running builds by sequence ID. */
+  private readonly building = new Map<string, Map<string, number>>()
 
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'pulseSeq')
@@ -136,9 +210,9 @@ export class PulseSeqService extends Service {
   }
 
   protected async [Service.init](): Promise<void> {
-    this.projection = await this.ctx.sessionProjections.register<typeof PROJECTION_KEY, SequenceState>({
+    this.projection = await this.ctx.sessionProjections.register<typeof PROJECTION_KEY, SessionSequences>({
       key: PROJECTION_KEY,
-      stateSchema: zod.custom<SequenceState>(value => typeof value === 'object' && value !== null && 'revisions' in value),
+      stateSchema: zod.custom<SessionSequences>(value => typeof value === 'object' && value !== null && 'sequences' in value && 'active' in value),
       init: () => EMPTY,
       apply: applyRecord,
       stateVersion: 2,
@@ -146,11 +220,11 @@ export class PulseSeqService extends Service {
   }
 
   /**
-   * Sequence state of a session.
+   * All sequences of a session.
    * @param session - the session.
-   * @returns recipes, revisions and the last failure.
+   * @returns the folded sequence list, recipes and the active sequence.
    */
-  state(session: Session): SequenceState {
+  sequences(session: Session): SessionSequences {
     if (this.projection === undefined) throw new Error('pulseSeq: the session projection is not registered yet')
     return this.projection.stateOf(session)
   }
@@ -161,12 +235,13 @@ export class PulseSeqService extends Service {
    * @returns the selected profile id, or the configured default.
    */
   profileId(session: Session): string {
-    return this.state(session).profileId ?? this.ctx.scannerProfile.profile.id
+    return this.sequences(session).profileId ?? this.ctx.scannerProfile.profile.id
   }
 
   /**
-   * Select the scanner profile of a session and rebuild the current revision against it. Before
-   * the first build only the selection is recorded; the first build then uses it.
+   * Select the scanner profile of a session and rebuild the active sequence's current revision
+   * against it. The profile applies to every sequence of the session: the others are rebuilt with
+   * it on their next build. Before the first build only the selection is recorded.
    * @param session - the session.
    * @param id - profile id; must name a valid profile in the profile directory.
    * @param author - who selected it.
@@ -183,32 +258,132 @@ export class PulseSeqService extends Service {
   }
 
   /**
-   * The latest revision of a session.
+   * The listed sequences of a session, in creation order.
    * @param session - the session.
-   * @returns the revision record, or undefined before the first build.
+   * @returns one summary per sequence.
    */
-  current(session: Session): RevisionRecord | undefined {
-    return this.state(session).revisions.at(-1)
+  list(session: Session): SequenceSummary[] {
+    const all = this.sequences(session)
+    return all.order.map(id => {
+      const entry = all.sequences[id]!
+      const latest = entry.revisions.at(-1)
+      return { id, title: entry.title, seq: latest?.seq ?? null, latestRev: latest?.rev ?? null, active: id === all.active }
+    })
+  }
+
+  /**
+   * ID of the active sequence.
+   * @param session - the session.
+   * @returns the sequence ID.
+   */
+  active(session: Session): string {
+    return this.sequences(session).active
+  }
+
+  /**
+   * State of one sequence.
+   * @param session - the session.
+   * @param sequence - sequence ID; default the active sequence.
+   * @returns recipes, the sequence's revisions and its last failure.
+   */
+  state(session: Session, sequence?: string): SequenceState {
+    const all = this.sequences(session)
+    const entry = this.entry(all, sequence)
+    return { recipes: all.recipes, revisions: entry.revisions, lastFailure: entry.lastFailure, profileId: all.profileId }
+  }
+
+  /**
+   * The latest revision of a sequence.
+   * @param session - the session.
+   * @param sequence - sequence ID; default the active sequence.
+   * @returns the revision record, or undefined before the sequence's first build.
+   */
+  current(session: Session, sequence?: string): RevisionRecord | undefined {
+    return this.state(session, sequence).revisions.at(-1)
   }
 
   /**
    * A revision by number.
    * @param session - the session.
    * @param rev - revision number.
+   * @param sequence - sequence ID; default the active sequence.
    * @returns the revision record, or undefined.
    */
-  revision(session: Session, rev: number): RevisionRecord | undefined {
-    return this.state(session).revisions.find(r => r.rev === rev)
+  revision(session: Session, rev: number, sequence?: string): RevisionRecord | undefined {
+    return this.state(session, sequence).revisions.find(r => r.rev === rev)
+  }
+
+  /**
+   * Add a sequence to the session and make it active. It starts empty; build it next.
+   * @param session - the session.
+   * @param request - title and author.
+   * @returns the new sequence's ID.
+   */
+  createSequence(session: Session, request: CreateSequenceRequest): string {
+    const title = checkTitle(request.title)
+    const all = this.sequences(session)
+    const id = uniqueId(slug(title), new Set(Object.keys(all.sequences)))
+    appendPluginRecord(session, SEQUENCE_RECORD, { op: 'create', id, title, author: request.author })
+    return id
+  }
+
+  /**
+   * Make a sequence active.
+   * @param session - the session.
+   * @param id - a listed sequence ID.
+   * @param author - who switched.
+   */
+  selectSequence(session: Session, id: string, author: Author): void {
+    const all = this.sequences(session)
+    this.entry(all, id)
+    if (all.active !== id) appendPluginRecord(session, SEQUENCE_RECORD, { op: 'select', id, author })
+  }
+
+  /**
+   * Change a sequence's title (its ID stays).
+   * @param session - the session.
+   * @param id - a listed sequence ID.
+   * @param title - new title.
+   * @param author - who renamed.
+   */
+  renameSequence(session: Session, id: string, title: string, author: Author): void {
+    const checked = checkTitle(title)
+    this.entry(this.sequences(session), id)
+    appendPluginRecord(session, SEQUENCE_RECORD, { op: 'rename', id, title: checked, author })
+  }
+
+  /**
+   * Remove a sequence from the list; its records stay in the log. The last sequence cannot be
+   * removed, and a sequence with a queued or running build cannot either. Removing the active
+   * sequence activates the first remaining one.
+   * @param session - the session.
+   * @param id - a listed sequence ID.
+   * @param author - who removed it.
+   */
+  deleteSequence(session: Session, id: string, author: Author): void {
+    const all = this.sequences(session)
+    this.entry(all, id)
+    if (all.order.length === 1) throw new SequenceRequestError('the last sequence of a session cannot be deleted')
+    if (this.building.get(String(session.id))?.has(id)) throw new SequenceRequestError(`sequence "${id}" is building; wait for the build to finish`)
+    appendPluginRecord(session, SEQUENCE_RECORD, { op: 'delete', id, author })
+  }
+
+  private entry(all: SessionSequences, sequence: string | undefined): SequenceEntry {
+    const id = sequence ?? all.active
+    const entry = all.order.includes(id) ? all.sequences[id] : undefined
+    if (entry === undefined) throw new SequenceRequestError(`there is no sequence "${id}" in this session`)
+    return entry
   }
 
   /**
    * Recipe source for a revision, or the source the next build would use.
    * @param session - the session.
    * @param rev - revision number; omitted for the current recipe.
+   * @param sequence - sequence ID; default the active sequence.
    * @returns the recipe source and its hash.
    */
-  async recipe(session: Session, rev?: number): Promise<{ source: string; hash: string; bundled: string | null }> {
-    const state = this.state(session)
+  async recipe(session: Session, rev?: number, sequence?: string): Promise<{ source: string; hash: string; bundled: string | null }> {
+    const state = this.state(session, sequence)
     const revision = rev === undefined ? state.revisions.at(-1) : state.revisions.find(r => r.rev === rev)
     if (revision === undefined) {
       if (rev !== undefined) throw new Error(`there is no revision r${rev}`)
@@ -218,6 +393,39 @@ export class PulseSeqService extends Service {
     const record = state.recipes[revision.recipeHash]
     if (record === undefined) throw new Error(`the session log has no recipe ${revision.recipeHash}`)
     return { source: record.source, hash: record.recipeHash, bundled: record.bundled }
+  }
+
+  /**
+   * Templates a session can start from: bundled recipes listed in `templates.json` in the recipe
+   * directory (the native gre2d recipe and pypulseq's example sequences). Build one with
+   * `build(session, { bundled: name })`.
+   * @returns the catalogue; empty when the directory has none.
+   */
+  templates(): SequenceTemplate[] {
+    if (this.catalogue === undefined) {
+      let text: string
+      try {
+        text = readFileSync(join(this.config.recipeDirectory, 'templates.json'), 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        text = '[]'
+      }
+      this.catalogue = (JSON.parse(text) as SequenceTemplate[]).filter(t => isName(t.name))
+    }
+    return this.catalogue
+  }
+
+  /**
+   * Read a `.seq` file and render it as a sequence model, with roles derived from its block
+   * contents. Nothing is recorded in a session: the result is a read-only view.
+   * @param bytes - the file contents.
+   * @param fileName - the file's name, shown in the model.
+   * @param signal - cancellation.
+   * @returns the model, or why the file could not be read.
+   */
+  async readSeq(bytes: Uint8Array, fileName: string, signal?: AbortSignal): Promise<ReadOutcome> {
+    const result = await runBuild(this.ctx, this.runnerSpec(), { seqFile: bytes, fileName, profile: this.profileInput(this.ctx.scannerProfile.profile.id) }, signal)
+    return result.ok ? { ok: true, model: result.model } : { ok: false, error: result.error }
   }
 
   /**
@@ -243,7 +451,9 @@ export class PulseSeqService extends Service {
     } catch (error) {
       if (!(error instanceof ModelUnavailableError)) throw error
     }
-    const { source } = await this.recipe(session, revision.rev)
+    const record = this.sequences(session).recipes[revision.recipeHash]
+    if (record === undefined) throw new Error(`the session log has no recipe ${revision.recipeHash}`)
+    const source = record.source
     const result = await runBuild(this.ctx, this.runnerSpec(), {
       recipeSource: source, params: revision.params, baseParams: {}, profile: this.profileInput(revision.profile.id),
     }, signal)
@@ -264,30 +474,47 @@ export class PulseSeqService extends Service {
   /**
    * Whether a build of this session is queued or running.
    * @param session - the session.
+   * @param sequence - only builds of this sequence; omitted for any sequence.
    * @returns true while a build is pending.
    */
-  isBuilding(session: Session): boolean {
-    return this.queues.has(String(session.id))
+  isBuilding(session: Session, sequence?: string): boolean {
+    const pending = this.building.get(String(session.id))
+    return pending !== undefined && (sequence === undefined || pending.has(sequence))
   }
 
   /**
-   * Build and record one revision. Builds of one session run one at a time.
+   * Build and record one revision. Builds of one session run one at a time. The target sequence is
+   * fixed when this is called (the active one unless `request.sequence` names another), so switching
+   * sequences while a build is queued does not move it.
    * @param session - the session that owns the revision.
    * @param request - what to build.
    * @param signal - cancellation.
    * @returns the new revision and model, or the recorded failure.
    */
   build(session: Session, request: BuildRequest, signal?: AbortSignal): Promise<BuildOutcome> {
+    const sequence = this.entry(this.sequences(session), request.sequence).id
     const key = String(session.id)
+    const pending = this.building.get(key) ?? new Map<string, number>()
+    pending.set(sequence, (pending.get(sequence) ?? 0) + 1)
+    this.building.set(key, pending)
     const previous = this.queues.get(key) ?? Promise.resolve()
-    const next = previous.catch(() => undefined).then(() => this.buildNow(session, request, signal))
+    const next = previous.catch(() => undefined).then(() => this.buildNow(session, { ...request, sequence }, signal))
     this.queues.set(key, next)
-    void next.finally(() => { if (this.queues.get(key) === next) this.queues.delete(key) }).catch(() => undefined)
+    void next.finally(() => {
+      if (this.queues.get(key) === next) this.queues.delete(key)
+      const count = (pending.get(sequence) ?? 1) - 1
+      if (count > 0) pending.set(sequence, count)
+      else pending.delete(sequence)
+      if (pending.size === 0 && this.building.get(key) === pending) this.building.delete(key)
+    }).catch(() => undefined)
     return next
   }
 
-  private async buildNow(session: Session, request: BuildRequest, signal?: AbortSignal): Promise<BuildOutcome> {
-    const state = this.state(session)
+  private async buildNow(session: Session, request: BuildRequest & { sequence: string }, signal?: AbortSignal): Promise<BuildOutcome> {
+    const sequence = request.sequence
+    // deleteSequence refuses a sequence with a pending build, so the entry still exists here.
+    const all = this.sequences(session)
+    const state = this.state(session, sequence)
     const current = state.revisions.at(-1)
     let recipeSource: string
     let bundled: string | null = null
@@ -296,9 +523,18 @@ export class PulseSeqService extends Service {
     if (request.restore !== undefined) {
       const target = state.revisions.find(r => r.rev === request.restore)
       if (target === undefined) throw new Error(`there is no revision r${request.restore}`)
-      recipeSource = (await this.recipe(session, target.rev)).source
+      recipeSource = (await this.recipe(session, target.rev, sequence)).source
       baseParams = target.params
       kind = 'restore'
+    } else if (request.copyFrom !== undefined) {
+      const from = this.state(session, request.copyFrom.sequence).revisions
+      const target = request.copyFrom.rev === undefined ? from.at(-1) : from.find(r => r.rev === request.copyFrom!.rev)
+      if (target === undefined) throw new SequenceRequestError(`sequence "${request.copyFrom.sequence}" has no revision${request.copyFrom.rev === undefined ? ' yet' : ` r${request.copyFrom.rev}`}`)
+      const record = all.recipes[target.recipeHash]
+      if (record === undefined) throw new Error(`the session log has no recipe ${target.recipeHash}`)
+      recipeSource = record.source
+      baseParams = target.params
+      kind = current === undefined ? 'init' : 'code'
     } else if (request.bundled !== undefined) {
       if (!isName(request.bundled)) throw new Error(`"${request.bundled}" is not a recipe name`)
       recipeSource = await this.bundledSource(request.bundled)
@@ -309,7 +545,7 @@ export class PulseSeqService extends Service {
       recipeSource = request.recipeSource
       kind = current === undefined ? 'init' : 'code'
     } else {
-      const recipe = await this.recipe(session)
+      const recipe = await this.recipe(session, undefined, sequence)
       recipeSource = recipe.source
       bundled = current === undefined ? recipe.bundled : null
       kind = current === undefined ? 'init' : 'param'
@@ -317,7 +553,7 @@ export class PulseSeqService extends Service {
     const recipeHash = sha256(recipeSource)
     const params = request.params ?? {}
     const fail = (error: BuildError): BuildOutcome => {
-      const failure: BuildFailedRecord = { cause: request.cause, kind, author: request.author, recipeHash, params, error }
+      const failure: BuildFailedRecord = { sequence, cause: request.cause, kind, author: request.author, recipeHash, params, error }
       appendPluginRecord(session, BUILD_FAILED_RECORD, failure)
       return { ok: false, error, failure }
     }
@@ -342,12 +578,13 @@ export class PulseSeqService extends Service {
     if (kind === 'param' && recipeDiff !== null) kind = 'code'
     if (state.recipes[recipeHash] === undefined) {
       appendPluginRecord(session, RECIPE_RECORD, {
-        recipeHash, seq: model.seq, source: recipeSource, origin: bundled === null ? 'edit' : 'bundled', bundled,
+        sequence, recipeHash, seq: model.seq, source: recipeSource, origin: bundled === null ? 'edit' : 'bundled', bundled,
         parentHash: parentRecipe?.recipeHash ?? null, diff: recipeDiff, cause: request.cause, author: request.author,
       })
     }
     const values = Object.fromEntries(Object.entries(model.params).map(([name, p]) => [name, p.value]))
     const revision: RevisionRecord = {
+      sequence,
       rev: (current?.rev ?? 0) + 1,
       parent: current?.rev ?? null,
       kind,
@@ -389,13 +626,45 @@ export class PulseSeqService extends Service {
   }
 }
 
+const MAX_SLUG = 32
+
+function checkTitle(title: string): string {
+  const trimmed = title.trim()
+  if (trimmed === '') throw new SequenceRequestError('a sequence title must not be empty')
+  if (trimmed.length > MAX_TITLE) throw new SequenceRequestError(`a sequence title has at most ${MAX_TITLE} characters`)
+  return trimmed
+}
+
 /**
- * Fold one session event into the sequence state; unrelated events return the same state.
+ * Sequence ID for a title: lowercase letters, digits and underscores, starting with a letter.
+ * @param title - display title.
+ * @returns a name-grammar ID (`seq` when the title has no usable characters).
+ */
+export function slug(title: string): string {
+  const base = title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+/, '').replace(/_+$/, '').slice(0, MAX_SLUG).replace(/_+$/, '')
+  return base === '' ? 'seq' : base
+}
+
+function uniqueId(base: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(base)) return base
+  for (let n = 2; ; n++) if (!taken.has(`${base}_${n}`)) return `${base}_${n}`
+}
+
+function withEntry(state: SessionSequences, id: string, update: (entry: SequenceEntry) => SequenceEntry): SessionSequences {
+  const entry = state.sequences[id] ?? emptyEntry(id, null)
+  const order = state.order.includes(id) ? state.order : [...state.order, id]
+  return { ...state, order, sequences: { ...state.sequences, [id]: update(entry) } }
+}
+
+/**
+ * Fold one session event into the session's sequences; unrelated events return the same state.
+ * Records of a sequence that was never created (legacy records, which carry no sequence ID and
+ * belong to `main`) add that sequence to the list.
  * @param state - state before the event.
  * @param event - session event.
  * @returns state after the event.
  */
-export function applyRecord(state: SequenceState, event: SessionEvent): SequenceState {
+export function applyRecord(state: SessionSequences, event: SessionEvent): SessionSequences {
   const record = pluginRecordOf(event)
   if (record === undefined) return state
   switch (record.type) {
@@ -403,12 +672,35 @@ export function applyRecord(state: SequenceState, event: SessionEvent): Sequence
       const data = record.data as RecipeRecord
       return { ...state, recipes: { ...state.recipes, [data.recipeHash]: data } }
     }
-    case REVISION_RECORD:
-      return { ...state, revisions: [...state.revisions, record.data as RevisionRecord] }
-    case BUILD_FAILED_RECORD:
-      return { ...state, lastFailure: { ...(record.data as BuildFailedRecord), afterRev: state.revisions.at(-1)?.rev ?? null } }
+    case REVISION_RECORD: {
+      const data = record.data as RevisionRecord
+      return withEntry(state, sequenceOf(data), entry => ({ ...entry, revisions: [...entry.revisions, data] }))
+    }
+    case BUILD_FAILED_RECORD: {
+      const data = record.data as BuildFailedRecord
+      return withEntry(state, sequenceOf(data), entry => ({ ...entry, lastFailure: { ...data, afterRev: entry.revisions.at(-1)?.rev ?? null } }))
+    }
     case PROFILE_RECORD:
       return { ...state, profileId: (record.data as ProfileRecord).id }
+    case SEQUENCE_RECORD: {
+      const data = record.data as SequenceRecord
+      switch (data.op) {
+        case 'create':
+          return { ...withEntry(state, data.id, () => emptyEntry(data.id, data.title)), active: data.id }
+        case 'select':
+          return state.order.includes(data.id) ? { ...state, active: data.id } : state
+        case 'rename':
+          return state.order.includes(data.id) ? withEntry(state, data.id, entry => ({ ...entry, title: data.title })) : state
+        case 'delete': {
+          if (!state.order.includes(data.id) || state.order.length === 1) return state
+          const order = state.order.filter(id => id !== data.id)
+          return { ...state, order, active: state.active === data.id ? order[0]! : state.active }
+        }
+        default:
+          // A newer writer's operation: keep the state rather than guess.
+          return state
+      }
+    }
     default:
       return state
   }

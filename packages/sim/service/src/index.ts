@@ -22,15 +22,18 @@ import type {} from '@pulseos/seq-service'
 import { BUNDLED_LIBRARY_DIRECTORY, hashParams, listSets, loadLibrary, ParamSetError, resolveParams, type Library, type ParamSetInfo } from '@pulseos/sim-library'
 import {
   ENGINE_ERROR_PREFIX, isPartInfo, isResultKey, partByteLength, SIM_FAILED_RECORD, SIM_PROTOCOL, SIM_RUN_RECORD,
-  type EngineState, type PartInfo, type RunParams, type SimAuthor, type SimJob, type SimFailedRecord, type SimFailureKind,
-  type SimParams, type SimPart, type SimRunRecord, type SimSettings, type SimulateReply,
+  type EngineState, type PartInfo, type PhantomInfo, type RunParams, type SimAuthor, type SimJob, type SimFailedRecord, type SimFailureKind,
+  type SimParams, type SimPart, type SimRunRecord, type SimSettings, type SimulateReply, type SliceOrientation,
 } from '@pulseos/sim-protocol'
 import { EngineConnection, EngineToolError, EngineUnavailableError } from './engine.ts'
-import { launchSpec, type EngineConfig } from './launch.ts'
+import { engineSetupSteps, librarySyncStep, runSetup, type SetupProgress } from './provision.ts'
+import { launchSpec, probeHost, resolveEngine, selectLauncher, type ConcreteEngine, type EngineConfig, type LaunchSpec } from './launch.ts'
 
 export { EngineUnavailableError, EngineToolError } from './engine.ts'
 export type { EngineState, EngineStatus, Progress, SimJob } from '@pulseos/sim-protocol'
-export type { EngineConfig } from './launch.ts'
+export { resolveEngine, selectLauncher, probeHost, launchSpec } from './launch.ts'
+export type { ConcreteEngine, EngineConfig, HostFacts } from './launch.ts'
+export { SetupError, runSetup, engineSetupSteps, librarySyncStep, type SetupProgress, type SetupStep } from './provision.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface PluginRecordMap {
@@ -85,6 +88,18 @@ export class ResultUnavailableError extends Error {
   override name = 'ResultUnavailableError'
 }
 
+/** A stored phantom scout: where to read it, and what the page needs to place slices on it. */
+export interface PhantomScout {
+  engine: string
+  phantom: PhantomInfo
+  /** `sha256:<hex>`; read the `scout` part with {@link PulseSimService.part}. */
+  resultKey: string
+  /** `[nz, ny, nx]`. */
+  shape: number[]
+  /** Default slice position per orientation, mm from the phantom centre. */
+  centres: Record<SliceOrientation, number>
+}
+
 /** Service configuration. */
 export interface Config {
   /** Directory for results (`<dataDir>/sim/<hex>/`). Shared with the engine processes. */
@@ -103,6 +118,10 @@ export interface Config {
   connectTimeoutMs: number
   /** Stop an engine after this long without work; 0 keeps it running. */
   idleShutdownMs: number
+  /** The uv executable that sets up managed local engines. */
+  uv: string
+  /** Host the upstream parameter-library YAML is fetched from; null uses the sync script's default (raw.githubusercontent.com). */
+  libraryBaseUrl: string | null
 }
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -112,41 +131,19 @@ const REPO = fileURLToPath(new URL('../../../../', import.meta.url))
  * {@link resolveEngine}), which a per-field default cannot express.
  */
 const EngineSchema = z.object({
-  launcher: z.union(['docker', 'local', 'fake'] as const).description('How the engine process is started; default docker.'),
+  launcher: z.union(['auto', 'docker', 'local', 'fake'] as const).description('How the engine process is started; default auto: Docker when it runs and has the image, else a local uv environment.'),
   image: z.string().description('Docker image (docker launcher).'),
-  gpu: z.union([z.natural(), z.const(null)]).description('GPU index for --gpus device=N; null runs on the CPU (docker launcher).'),
-  command: z.array(z.string()).description('Command of the local launcher.'),
+  gpu: z.union([z.natural(), z.const(null), z.const('auto')]).description('GPU index for --gpus device=N; null runs on the CPU; auto (default) is GPU 0 when nvidia-smi works, else the CPU (docker launcher).'),
+  command: z.union([z.array(z.string()), z.const(null)]).description('Command of the local launcher; null (default) sets up and runs the uv project of the engine.'),
+  project: z.union([z.string(), z.const(null)]).description('Absolute uv project directory of a managed local engine.'),
+  script: z.union([z.string(), z.const(null)]).description('Console script of the uv project, e.g. mrzero-mcp.'),
   device: z.string().description('Device of the local launcher: auto, cpu, cuda or cuda:N; default auto.'),
   env: z.dict(z.string()).description('Extra environment of the local launcher.'),
   memory: z.string().description('Container memory limit (docker launcher).'),
   fakeDelayMs: z.natural().description('Per-line delay of the fake engine.'),
   defaultPhantom: z.union([z.string(), z.const(null)]).description('Phantom used when a request names none; null uses the service default.'),
+  exchange: z.boolean().description('The engine simulates MT and CEST exchange pools; default false (water pool only), true for bmc. The panel hides MT/CEST parameter sets of an engine that does not.'),
 }) as unknown as z<Partial<EngineConfig>, Partial<EngineConfig>>
-
-/** Defaults of an engine with no preset: the MRzero image on GPU 0. */
-const ENGINE_DEFAULTS: EngineConfig = {
-  launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 0, command: [join(REPO, 'sims/mrzero-mcp/.venv/bin/mrzero-mcp'), 'serve'],
-  device: 'auto', env: {}, memory: '16g', fakeDelayMs: 2, defaultPhantom: null,
-}
-
-/** What the other engines that ship in `sims/` change, by engine ID. */
-const ENGINE_PRESETS: Record<string, Partial<EngineConfig>> = {
-  bmc: {
-    image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'brainweb-3d',
-    command: [join(REPO, 'sims/bmc-mcp/.venv/bin/bmc-mcp'), 'serve'],
-  },
-}
-
-/**
- * An engine's full configuration: the defaults, then the preset of its ID, then the configured fields.
- * @param id - engine ID.
- * @param configured - fields from the service configuration.
- * @returns the configuration the launcher uses.
- */
-export function resolveEngine(id: string, configured: Partial<EngineConfig>): EngineConfig {
-  const set = Object.fromEntries(Object.entries(configured).filter(([, value]) => value !== undefined))
-  return { ...ENGINE_DEFAULTS, ...ENGINE_PRESETS[id], ...set }
-}
 
 /** Simulation service; see the module documentation. */
 export class PulseSimService extends Service {
@@ -162,14 +159,21 @@ export class PulseSimService extends Service {
     }).description('Parameter set used when a request names none, by `<engine>/<phantom>` and then by phantom.'),
     libraryDir: z.string().default(BUNDLED_LIBRARY_DIRECTORY).description('Parameter library directory (entries/ and sets/). Upstream YAML is read from dataDir/sim-library.'),
     timeoutMs: z.natural().min(1000).max(2_147_483_647).default(600_000).description('Wall-clock limit of one simulation.'),
-    connectTimeoutMs: z.natural().min(1000).default(180_000).description('Limit for starting an engine.'),
+    connectTimeoutMs: z.natural().min(1000).default(180_000).description('Limit for connecting to an engine process and its first two calls; first-run setup is not counted.'),
     idleShutdownMs: z.natural().default(900_000).description('Stop an idle engine after this long; 0 keeps it running.'),
+    uv: z.string().default('uv').description('The uv executable that sets up managed local engines.'),
+    libraryBaseUrl: z.union([z.string(), z.const(null)]).default(null).description('Host of the upstream parameter-library YAML; null uses raw.githubusercontent.com.'),
   }) as unknown as z<Partial<Config>, Config>
 
   private projection: ProjectionHandle<SimulationState> | undefined
   private readonly connections = new Map<string, EngineConnection>()
   private readonly engineConfigs = new Map<string, EngineConfig>()
+  /** The launcher each engine's last start chose. */
+  private readonly launchers = new Map<string, ConcreteEngine['launcher']>()
   private readonly jobs = new Map<string, { job: SimJob; controller: AbortController; resolve: (o: SimOutcome) => void; request: SimRequest; session: Session; revision: RevisionRecord }>()
+  private readonly stopped = new AbortController()
+  /** The library fetch in flight, shared by the jobs that need it. */
+  private librarySync: Promise<boolean> | undefined
   private readonly queues = new Map<string, string[]>()
   private readonly running = new Set<string>()
   private readonly listeners = new Set<(sessionId: string) => void>()
@@ -182,11 +186,32 @@ export class PulseSimService extends Service {
       if (!/^[a-z][a-z0-9-]*$/.test(id)) throw new Error(`pulseSim: engine ID "${id}" must be lowercase letters, digits and dashes`)
       const resolved = resolveEngine(id, engine)
       this.engineConfigs.set(id, resolved)
-      this.connections.set(id, new EngineConnection(id, () => launchSpec(resolved, this.resultDir, { uid: process.getuid?.() ?? 10001, gid: process.getgid?.() ?? 10001 }), {
+      this.connections.set(id, new EngineConnection(id, io => this.launch(id, resolved, io), {
         connectTimeoutMs: config.connectTimeoutMs, idleShutdownMs: config.idleShutdownMs, onChange: () => { this.notify('*') },
-        prepare: async () => { await mkdir(this.resultDir, { recursive: true }) },
       }))
     }
+  }
+
+  /**
+   * What starts an engine: make its result directory (Docker would create a missing mount source
+   * owned by root), probe the host, make the automatic choices, and set a managed local engine up
+   * (first run only; see `provision.ts`). Probed on every start, so an image built later is used
+   * from the next start.
+   */
+  private async launch(id: string, engine: EngineConfig, io: { signal: AbortSignal; onSetup: (progress: SetupProgress) => void }): Promise<LaunchSpec> {
+    await mkdir(this.resultDir, { recursive: true })
+    const concrete: ConcreteEngine = selectLauncher(engine, await probeHost(engine))
+    this.launchers.set(id, concrete.launcher)
+    this.notify('*')
+    if (concrete.launcher === 'local') {
+      const steps = engineSetupSteps(concrete, { uv: this.config.uv })
+      try {
+        await runSetup(steps, { signal: io.signal, onProgress: io.onSetup, logFile: join(this.config.dataDir, 'logs', `sim-setup-${id}.log`) })
+      } catch (error) {
+        throw io.signal.aborted ? error : new EngineUnavailableError((error as Error).message, { cause: error })
+      }
+    }
+    return launchSpec(concrete, this.resultDir, { uid: process.getuid?.() ?? 10001, gid: process.getgid?.() ?? 10001 })
   }
 
   /** Directory engines write results to. */
@@ -224,6 +249,7 @@ export class PulseSimService extends Service {
       stateVersion: 1,
     })
     this.ctx.effect(() => () => {
+      this.stopped.abort(new Error('the simulation service stopped'))
       for (const entry of this.jobs.values()) entry.controller.abort(new Error('the simulation service stopped'))
       for (const connection of this.connections.values()) void connection.close()
     }, 'pulseSim: engines')
@@ -252,8 +278,8 @@ export class PulseSimService extends Service {
   /** Configured engines and their connection state. */
   engines(): EngineState[] {
     return [...this.connections.entries()].map(([id, c]) => ({
-      id, launcher: this.engineConfigs.get(id)!.launcher, status: c.status, error: c.error, info: c.info, phantoms: c.phantoms,
-      defaultPhantom: this.defaultPhantom(id),
+      id, launcher: this.launchers.get(id) ?? this.engineConfigs.get(id)!.launcher, status: c.status, error: c.error, setup: c.setup, info: c.info, phantoms: c.phantoms,
+      defaultPhantom: this.defaultPhantom(id), exchange: this.engineConfigs.get(id)!.exchange,
     }))
   }
 
@@ -266,6 +292,40 @@ export class PulseSimService extends Service {
     const connection = this.connection(engine)
     await connection.connect()
     return this.engines().find(e => e.id === engine)!
+  }
+
+  /**
+   * The scout of a 3D phantom, to plan slices on: stored once per engine version and phantom content.
+   * @param engine - engine ID; default engine when omitted.
+   * @param phantom - phantom ID; the engine's default when omitted.
+   * @returns where the scout is stored.
+   * @throws SimRequestError for an unknown engine or phantom, ResultUnavailableError when the engine has no scout of it.
+   */
+  async scout(engine = this.config.defaultEngine, phantom = this.defaultPhantom(engine)): Promise<PhantomScout> {
+    const connection = this.connection(engine)
+    const live = await connection.connect()
+    const info = live.phantoms.find(p => p.id === phantom)
+    if (info === undefined) throw new SimRequestError(`the ${engine} engine has no phantom "${phantom}"; phantoms: ${live.phantoms.map(p => p.id).join(', ')}`)
+    if (!(info.dims[2] > 1)) throw new ResultUnavailableError(`phantom "${phantom}" is one slice; there is no volume to plan on`)
+    const key = sha256Hex(JSON.stringify({ protocol: SIM_PROTOCOL, scout: true, engine: live.info.engine, engineVersion: live.info.engineVersion, phantom: info.hash }))
+    const found = (meta: { parts?: { scout?: PartInfo }; centres?: Record<SliceOrientation, number> }): PhantomScout | undefined =>
+      isPartInfo(meta.parts?.scout) && meta.centres !== undefined ? { engine, phantom: info, resultKey: `sha256:${key}`, shape: meta.parts.scout.shape, centres: meta.centres } : undefined
+    try {
+      const cached = found(JSON.parse(await readFile(join(this.resultDir, key, 'meta.json'), 'utf8')))
+      if (cached !== undefined) return cached
+    } catch {
+      // Not stored yet: ask the engine.
+    }
+    await mkdir(this.resultDir, { recursive: true })
+    let reply
+    try {
+      reply = await connection.scout({ phantom, resultKey: key }, this.config.connectTimeoutMs)
+    } catch (error) {
+      if (error instanceof EngineToolError) throw new ResultUnavailableError(`the ${engine} engine has no scout of "${phantom}": ${error.message}`, { cause: error })
+      throw error
+    }
+    if (reply === undefined) throw new ResultUnavailableError(`the ${engine} engine does not offer phantom scouts`)
+    return { engine, phantom: info, resultKey: `sha256:${key}`, shape: reply.parts.scout.shape, centres: reply.centres }
   }
 
   /**
@@ -420,7 +480,15 @@ export class PulseSimService extends Service {
         return
       }
       const seqHash = `sha256:${sha256Hex(seqText)}`
-      const live = await connection.connect()
+      // Cancel stops a first-run download in progress; the connection goes back to stopped.
+      const stopSetup = () => { connection.cancelSetup() }
+      controller.signal.addEventListener('abort', stopSetup, { once: true })
+      let live: Awaited<ReturnType<EngineConnection['connect']>>
+      try {
+        live = await connection.connect()
+      } finally {
+        controller.signal.removeEventListener('abort', stopSetup)
+      }
       const phantom = live.phantoms.find(p => p.id === job.phantom)
       if (phantom === undefined) {
         this.finish(id, { kind: 'input', message: `the ${job.engine} engine has no phantom "${job.phantom}"; phantoms: ${live.phantoms.map(p => p.id).join(', ')}` }, true)
@@ -428,7 +496,7 @@ export class PulseSimService extends Service {
       }
       let params: SimParams
       try {
-        params = request.inlineParams === undefined ? resolveParams(await this.library(), job.params, phantom.tissues) : inlineParams(request.inlineParams)
+        params = request.inlineParams === undefined ? await this.resolveWithLibrary(job, phantom.tissues, controller.signal) : inlineParams(request.inlineParams)
       } catch (error) {
         if (!(error instanceof ParamSetError)) throw error
         this.finish(id, { kind: 'input', message: error.message }, true)
@@ -439,7 +507,7 @@ export class PulseSimService extends Service {
         ...(request.inlineParams === undefined ? {} : { inline: true }),
       }
       const settings = canonicalSettings(request.settings ?? {})
-      const key = sha256Hex(JSON.stringify({ protocol: SIM_PROTOCOL, seqHash, engine: live.info.engine, engineVersion: live.info.engineVersion, phantom: phantom.hash, params: params.hash, settings }))
+      const key = sha256Hex(JSON.stringify({ protocol: SIM_PROTOCOL, seqHash, engine: live.info.engine, engineVersion: live.info.engineVersion, serverVersion: live.info.version, phantom: phantom.hash, params: params.hash, settings }))
       const base = {
         id, rev: revision.rev, seq: revision.seq, engine: job.engine, engineVersion: live.info.engineVersion, phantom: phantom.id, settings, params: runParams,
         resultKey: `sha256:${key}`, seqHash, author: request.author, cause: request.cause,
@@ -468,6 +536,36 @@ export class PulseSimService extends Service {
       else if (/timed? ?out/i.test((error as Error).message)) this.finish(id, { kind: 'timeout', message: `the simulation did not finish within ${this.config.timeoutMs} ms` }, true)
       else this.finish(id, { kind: 'engine', message: `the ${job.engine} engine failed on r${revision.rev} (${revision.seq}): ${(error as Error).message}` }, true)
     }
+  }
+
+  /**
+   * Resolve a job's parameter set. An upstream entry that is not downloaded yet is fetched once
+   * (shared by concurrent jobs), then the library is read again; when the fetch itself failed
+   * (offline), the library's message gains one sentence saying so. The details are in the setup log.
+   */
+  private async resolveWithLibrary(job: SimJob, tissues: string[], signal: AbortSignal): Promise<SimParams> {
+    try {
+      return resolveParams(await this.library(), job.params, tissues)
+    } catch (error) {
+      if (!(error instanceof ParamSetError) || error.kind !== 'not-synced') throw error
+      job.progress = { done: 0, total: null, message: 'Fetching the parameter library' }
+      this.notify(job.sessionId)
+      const fetched = await abortable(this.syncLibrary(), signal)
+      try {
+        return resolveParams(await this.library(), job.params, tissues)
+      } catch (again) {
+        if (again instanceof ParamSetError && !fetched) throw new ParamSetError(again.kind, `${again.message} The automatic download failed; check the network connection.`)
+        throw again
+      }
+    }
+  }
+
+  /** Download the upstream parameter-library YAML; resolves to whether it worked (the log file has the reason when not). */
+  private syncLibrary(): Promise<boolean> {
+    this.librarySync ??= runSetup([librarySyncStep({ dataDir: this.config.dataDir, libraryDir: this.config.libraryDir, ...(this.config.libraryBaseUrl === null ? {} : { baseUrl: this.config.libraryBaseUrl }) })], {
+      signal: this.stopped.signal, onProgress: () => undefined, logFile: join(this.config.dataDir, 'logs', 'sim-setup-library.log'),
+    }).then(() => true, () => false).finally(() => { this.librarySync = undefined })
+    return this.librarySync
   }
 
   private async cachedReply(key: string): Promise<SimulateReply | undefined> {
@@ -518,7 +616,8 @@ type RunIdentity = Omit<SimRunRecord, 'kind' | 'grid' | 'stats' | 'spectrum' | '
 
 /** The run record of an engine reply (fresh or from the cache), by result kind. */
 function runRecord(base: RunIdentity, reply: SimulateReply, cached: boolean): SimRunRecord {
-  const common = { ...base, cached, device: reply.device, timing: reply.timing, warnings: reply.warnings }
+  const ignoredPools = reply.params?.ignoredPools ?? 0
+  const common = { ...base, ...(ignoredPools > 0 && base.params !== undefined ? { params: { ...base.params, ignoredPools } } : {}), cached, device: reply.device, timing: reply.timing, warnings: reply.warnings, ...(reply.slice === undefined ? {} : { slice: reply.slice }) }
   return reply.kind === 'spectrum' ? { ...common, kind: 'spectrum', spectrum: reply.spectrum } : { ...common, grid: reply.grid, stats: reply.stats }
 }
 
@@ -526,6 +625,16 @@ function runRecord(base: RunIdentity, reply: SimulateReply, cached: boolean): Si
 function inlineParams({ name, yaml }: { name: string; yaml: string }): SimParams {
   const tissues = { '*': { id: name, yaml } }
   return { set: name, hash: hashParams(tissues), tissues }
+}
+
+/** A promise that rejects with the signal's reason as soon as it aborts, whatever the promise does. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return }
+    const onAbort = () => { reject(signal.reason) }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(resolve, reject).finally(() => { signal.removeEventListener('abort', onAbort) })
+  })
 }
 
 function sha256Hex(text: string): string {

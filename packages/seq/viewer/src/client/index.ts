@@ -4,6 +4,8 @@
  *   It opens by default whenever a session comes on screen without one (empty state included),
  *   and again when a revision arrives; a user who closes the tab keeps it closed for that session
  *   (remembered in localStorage);
+ * - a right-sidebar page type (`pulseos-trajectory`, "k-space") plotting the readouts of the shown
+ *   revision in k-space; a left click on an ADC event in the viewer opens it with that readout highlighted;
  * - `[[element id]]` chips in sent user messages (a user-text rule plus a keyed renderer);
  * - an `@` trigger source ("Sequence") that inserts reference chips into the composer, which the
  *   viewer's "Reference in chat" also uses;
@@ -29,6 +31,7 @@ import { Chip, chipLabel } from './Chip.tsx'
 import { startHighlights } from './highlights.ts'
 import { ViewerStore } from './store.ts'
 import { followHostTheme } from './theme.ts'
+import { Trajectory, type TrajectoryActions } from './Trajectory.tsx'
 import { Viewer, type ViewerActions } from './Viewer.tsx'
 import './global.css'
 
@@ -43,6 +46,8 @@ export const inject = ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 
 
 const ID = '@pulseos/seq-viewer'
 const KIND = 'pulseos-sequence'
+const TRAJECTORY_ID = '@pulseos/seq-viewer/trajectory'
+const TRAJECTORY_KIND = 'pulseos-trajectory'
 const SOURCE = 'Sequence'
 const DISMISSED_KEY = 'pulseos.viewer.dismissed.'
 
@@ -113,10 +118,10 @@ export function apply(ctx: Context): void {
   const publish = (sessionId: string, store: ViewerStore) => {
     const { shownRev, state } = store.getSnapshot()
     const seq = state?.revisions.find(r => r.rev === shownRev)?.seq
-    if (shownRev === null || seq === undefined) return
+    if (state === null || shownRev === null || seq === undefined) return
     const before = shown.get(sessionId)
-    if (before?.rev === shownRev && before.seq === seq) return
-    shown.set(sessionId, { rev: shownRev, seq })
+    if (before?.rev === shownRev && before.seq === seq && before.sequence === state.sequence) return
+    shown.set(sessionId, { sequence: state.sequence, rev: shownRev, seq })
     for (const listener of shownListeners) listener(sessionId)
   }
 
@@ -218,12 +223,30 @@ export function apply(ctx: Context): void {
         if (ok) target.focus()
         return ok
       },
+      openTrajectory(id) {
+        storeFor(sessionId).focusReadout(id)
+        // Reveal an open k-space tab where it is; otherwise open one beside the viewer when the sidebar can split.
+        const open = ctx.sidebarRight.tabsIn(sessionId as SessionId).find(tab => tab.kind === TRAJECTORY_KIND)
+        if (open !== undefined && ctx.sidebarRight.mounted.getSnapshot() === sessionId) ctx.sidebarRight.focus(open.id)
+        else ctx.sidebarRight.openTabIn(sessionId as SessionId, TRAJECTORY_KIND, { preferNewPane: true })
+      },
       quote(text) {
         const target = input()
         if (target?.insertQuote === undefined) return false
         target.insertQuote(text)
         target.focus()
         return true
+      },
+      async send(text) {
+        const conversation = ctx.sessions.scope(sessionId as SessionId)?.get('conversation')
+        if (conversation === undefined) return false
+        try {
+          await conversation.send(text)
+          return true
+        } catch (error) {
+          console.warn('pulseos-viewer: could not send to the chat', error)
+          return false
+        }
       },
     }
   }
@@ -237,6 +260,19 @@ export function apply(ctx: Context): void {
     { name: 'sidebar.right.pane.tab', key: ID, inject: (sessionId: string) => ({ store: storeFor(sessionId), actions: actionsFor(sessionId) }) },
     (props: { sessionId: string; store: ViewerStore; actions: ViewerActions }) => createElement(Viewer, { sessionId: props.sessionId, store: props.store, actions: props.actions, scheme }),
   )), 'pulseos-viewer: tab body')
+
+  // k-space trajectory page type: opened by clicking a readout (ADC) in the viewer, or from the guide.
+  const trajectoryActionsFor = (sessionId: string): TrajectoryActions => ({
+    showInViewer(id) { openViewer(sessionId, id) },
+  })
+  ctx.effect(() => ctx.sidebarRightTabs.register({
+    id: TRAJECTORY_ID, kind: TRAJECTORY_KIND, priority: 'extension', keepMounted: true, title: () => 'k-space',
+    guide: [{ id: 'open', order: 3, title: () => 'k-space trajectory', description: () => 'Readout trajectories of the sequence in k-space, 2D or 3D, with play mode' }],
+  }), 'pulseos-viewer: trajectory tab type')
+  ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
+    { name: 'sidebar.right.pane.tab', key: TRAJECTORY_ID, inject: (sessionId: string) => ({ store: storeFor(sessionId), actions: trajectoryActionsFor(sessionId) }) },
+    (props: { sessionId: string; store: ViewerStore; actions: TrajectoryActions }) => createElement(Trajectory, { sessionId: props.sessionId, store: props.store, actions: props.actions, scheme }),
+  )), 'pulseos-viewer: trajectory tab body')
 
   // Chips in sent user messages.
   ctx.effect(() => ctx.uiConversation.userText.register(referenceRule), 'pulseos-viewer: user text rule')

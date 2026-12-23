@@ -24,5 +24,6 @@
     ],
     "fieldStrengthT": 3
   },
+  "exchangePools": 10,
   "notes": "Upstream pulseq-cest-library file sim-library/vanZijl2018_3T/GM_vanZijl2018_11pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
 }

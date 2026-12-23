@@ -1,6 +1,6 @@
 /** The pulseos.sim/1 reply checks and [[sim:...]] tokens. */
 import { describe, expect, it } from 'vitest'
-import { decodePart, findSimReferences, formatSimReference, isPartInfo, isResultKey, parseEngineInfo, parsePhantoms, parseSimParams, parseSimulateReply } from '../src/index.ts'
+import { decodePart, describeSlice, findSimReferences, formatSimReference, isPartInfo, isResultKey, parseEngineInfo, parsePhantoms, parseScoutReply, parseSimParams, parseSimulateReply, parseSliceSettings, SLICE_ORIENTATIONS } from '../src/index.ts'
 
 const key = 'a'.repeat(64)
 const part = (file: string) => ({ file, shape: [2, 2], dtype: 'complex64' })
@@ -26,6 +26,8 @@ describe('pulseos.sim/1 replies', () => {
     expect(parseSimulateReply({ ...reply, params }).params).toEqual(params)
     expect(parseSimulateReply(reply).params).toBeUndefined()
     expect(() => parseSimulateReply({ ...reply, params: { ...params, tissues: { gm: { entry: 'e' } } } })).toThrow('params for tissue "gm"')
+    expect(parseSimulateReply({ ...reply, params: { ...params, ignoredPools: 2 } }).params?.ignoredPools).toBe(2)
+    for (const ignoredPools of [-1, 1.5, '1']) expect(() => parseSimulateReply({ ...reply, params: { ...params, ignoredPools } })).toThrow('ignoredPools')
   })
 
   it('rejects replies that could escape the result directory or lack parts', () => {
@@ -52,6 +54,16 @@ describe('pulseos.sim/1 replies', () => {
     expect(() => parseSimulateReply({ ...brain, parts: { ...brain.parts, tissues: { ...tissues, shape: [3, 5] } } })).toThrow('tissues part')
     expect(() => parseSimulateReply({ ...brain, parts: { ...brain.parts, maps: { ...maps, shape: [2, 16] } } })).toThrow('maps part')
     expect(() => parseSimulateReply({ ...reply, kind: 'movie' })).toThrow('unknown result kind')
+  })
+
+  it('keeps the slice an engine reports and rejects a malformed one', () => {
+    const slice = { orientation: 'coronal', position: -3.5, thickness: 2, fov: [216, 180] }
+    expect(parseSimulateReply({ ...spectrum, slice }).slice).toEqual(slice)
+    expect(parseSimulateReply(spectrum).slice).toBeUndefined()
+    expect(() => parseSimulateReply({ ...reply, slice: { ...slice, orientation: 'oblique' } })).toThrow('orientation')
+    expect(() => parseSimulateReply({ ...reply, slice: { ...slice, position: '3' } })).toThrow('position')
+    expect(() => parseSimulateReply({ ...reply, slice: { ...slice, thickness: 0 } })).toThrow('thickness')
+    expect(() => parseSimulateReply({ ...reply, slice: { ...slice, fov: [216] } })).toThrow('fov')
   })
 
   it('accepts only plain part files whose extension matches the element type', () => {
@@ -98,5 +110,80 @@ describe('simulation parameters', () => {
     expect(() => parseSimParams({ ...params, set: '' })).toThrow('params.set')
     expect(() => parseSimParams({ ...params, hash: 'abc' })).toThrow('params.hash')
     expect(() => parseSimParams({ ...params, tissues: { gm: { id: 'x' } } })).toThrow('params.tissues["gm"]')
+  })
+})
+
+describe('slice settings', () => {
+  it('reads numbers and numeric strings, and leaves blank values out', () => {
+    expect(parseSliceSettings({ slice: '-3.5', orientation: 'sagittal', fov: 120 })).toEqual({ slice: -3.5, orientation: 'sagittal', fov: 120 })
+    expect(parseSliceSettings({ slice: '', orientation: null })).toEqual({})
+    expect(parseSliceSettings({ slice: 0 })).toEqual({ slice: 0 })
+  })
+
+  it('names the bad value', () => {
+    expect(() => parseSliceSettings({ slice: 'abc' })).toThrow('slice must be a number in mm, got "abc"')
+    expect(() => parseSliceSettings({ orientation: 'oblique' })).toThrow('orientation must be one of axial, coronal, sagittal')
+    expect(() => parseSliceSettings({ fov: 0 })).toThrow('fov must be greater than 0')
+    expect(() => parseSliceSettings({ fov: '-5' })).toThrow('fov must be greater than 0')
+    expect(() => parseSliceSettings({ fov: 'Infinity' })).toThrow('fov must be a number')
+  })
+
+  it('reads a rectangular fov, an offset and a stack, as arrays or u,v text', () => {
+    expect(parseSliceSettings({ fov: '120,80', offset: '10,-5', slices: '5', spacing: '3' })).toEqual({ fov: [120, 80], offset: [10, -5], slices: 5, spacing: 3 })
+    expect(parseSliceSettings({ fov: [90, 90], offset: [3, 4], slices: 2 })).toEqual({ fov: 90, offset: [3, 4], slices: 2 })
+  })
+
+  it('leaves out values equal to the default, so equal requests hash equally', () => {
+    expect(parseSliceSettings({ offset: [0, 0], slices: 1, spacing: 4 })).toEqual({})
+    expect(parseSliceSettings({ fov: '100,100' })).toEqual({ fov: 100 })
+  })
+
+  it('names a bad pair or stack value', () => {
+    expect(() => parseSliceSettings({ fov: [1, 2, 3] })).toThrow('fov must be a number or a pair u,v')
+    expect(() => parseSliceSettings({ fov: '100,-1' })).toThrow('fov must be greater than 0 mm, got 100,-1')
+    expect(() => parseSliceSettings({ offset: 5 })).toThrow('offset must be a pair u,v')
+    expect(() => parseSliceSettings({ slices: 65 })).toThrow('slices must be a whole number from 1 to 64')
+    expect(() => parseSliceSettings({ slices: '2.5' })).toThrow('slices must be a whole number')
+    expect(() => parseSliceSettings({ slices: 3, spacing: 0 })).toThrow('spacing must be greater than 0')
+  })
+
+  it('describes a stack and an off-centre region in one line', () => {
+    expect(describeSlice({ orientation: 'axial', position: 3, thickness: 2, fov: [216, 216] })).toBe('axial · +3 mm · FOV 216 × 216 mm')
+    expect(describeSlice({ orientation: 'axial', position: 0, thickness: 2, fov: [140, 120], slices: 4, spacing: 3, positions: [-5, -1, 1, 5] }))
+      .toBe('axial · 4 slices at -5, -1, +1, +5 mm · FOV 140 × 120 mm')
+    expect(describeSlice({ orientation: 'coronal', position: 0, thickness: 2, fov: [120, 100], offset: [10, -5], slices: 5, spacing: 4, positions: [-8, -4, 0, 4, 8] }))
+      .toBe('coronal · 5 slices × 4 mm at -8 … +8 mm · FOV 120 × 100 mm at +10, -5 mm')
+  })
+
+  it('checks the slices an engine reports', () => {
+    const slice = { orientation: 'axial', position: 0, thickness: 2, fov: [100, 100], slices: 2, spacing: 4, positions: [-2, 2], offset: [1, 2] }
+    const parts = Object.fromEntries(Object.entries(reply.parts).map(([name, info]) => [name, { ...info, shape: [2, ...info.shape] }]))
+    const stack = { ...reply, slice, grid: { ...reply.grid, slices: 2 }, parts }
+    expect(parseSimulateReply(stack).slice).toEqual(slice)
+    expect(() => parseSimulateReply({ ...reply, slice })).toThrow('wrong slice count')
+    expect(() => parseSimulateReply({ ...stack, parts: reply.parts })).toThrow('stack')
+    expect(() => parseSimulateReply({ ...stack, slice: { ...slice, spacing: 0 } })).toThrow('geometry')
+    expect(() => parseSimulateReply({ ...stack, slice: { ...slice, positions: undefined } })).toThrow('geometry')
+    expect(() => parseSimulateReply({ ...reply, slice: { ...slice, positions: [0] } })).toThrow('do not match their count')
+    expect(() => parseSimulateReply({ ...reply, slice: { ...slice, offset: [1] } })).toThrow('offset')
+  })
+
+  it('has a normal and two in-plane axes per orientation, all distinct', () => {
+    for (const { normal, inPlane } of Object.values(SLICE_ORIENTATIONS)) expect(new Set([normal, ...inPlane]).size).toBe(3)
+  })
+})
+
+describe('phantom scout', () => {
+  const scout = { resultKey: 'a'.repeat(64), parts: { scout: { file: 'scout.f32', shape: [90, 108, 108], dtype: 'float32' } }, phantomHash: 'sha256:x', centres: { axial: -11, coronal: 3, sagittal: 1 } }
+
+  it('keeps a well-formed reply', () => {
+    expect(parseScoutReply(scout)).toEqual(scout)
+  })
+
+  it('rejects a reply without a 3D float32 part or a centre per orientation', () => {
+    expect(() => parseScoutReply({ ...scout, resultKey: 'x' })).toThrow('resultKey')
+    expect(() => parseScoutReply({ ...scout, parts: { scout: { ...scout.parts.scout, shape: [2, 2] } } })).toThrow('scout part')
+    expect(() => parseScoutReply({ ...scout, parts: { scout: { file: 'scout.c64', shape: [1, 1, 1], dtype: 'complex64' } } })).toThrow('scout part')
+    expect(() => parseScoutReply({ ...scout, centres: { axial: 0 } })).toThrow('centre per orientation')
   })
 })

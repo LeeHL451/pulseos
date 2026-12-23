@@ -147,6 +147,27 @@ describe('listSets', () => {
   })
 })
 
+describe('exchangePools', () => {
+  it('is summed over the distinct entries of a set, and is the entry value for its implicit set', async () => {
+    const entries = [
+      { meta: pulseosMeta('gm-entry', { exchangePools: 2 }), yaml: yamlText(1.5) },
+      { meta: pulseosMeta('wm-entry', { exchangePools: 3 }), yaml: yamlText(0.8) },
+      { meta: pulseosMeta('water'), yaml: yamlText(3) },
+    ]
+    const { library } = await load(entries, [tissueSet, { ...tissueSet, id: 'repeats', tissues: { gm: 'gm-entry', wm: 'gm-entry', '*': 'water' } }])
+    const pools = Object.fromEntries(listSets(library).map(s => [s.id, s.exchangePools]))
+    expect(pools).toMatchObject({ 'two-tissue': 5, repeats: 2, 'gm-entry': 2, 'wm-entry': 3, water: 0 })
+  })
+
+  it.each([[undefined, 'must be a non-negative integer'], [-1, 'must be a non-negative integer'], [1.5, 'must be a non-negative integer'], ['2', 'must be a non-negative integer']])(
+    'rejects %j in a sidecar', async (value, message) => {
+      const fixture = makeLibrary(baseEntries, [tissueSet])
+      const file = join(fixture.libraryDir, 'entries', 'water.meta.json')
+      writeFileSync(file, JSON.stringify({ ...pulseosMeta('water'), exchangePools: value }))
+      await expect(loadLibrary(fixture)).rejects.toThrow(`${file}: exchangePools ${message}`)
+    })
+})
+
 describe('loadLibrary validation', () => {
   it('names file and field for a bad sidecar', async () => {
     const fixture = makeLibrary(baseEntries, [tissueSet])

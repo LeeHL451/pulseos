@@ -16,8 +16,9 @@
       name: '../../packages/seq/viewer/src/index.ts'
     - id: pulseos-brand
       name: '../../packages/app/brand/src/index.ts'
-    # Simulation (sims/README.md): engines are MCP servers; mrzero runs in Docker on GPU 0 by
-    # default. Without Docker or a GPU, override `engines.mrzero` (launcher: local, gpu: null).
+    # Simulation (sims/README.md): engines are MCP servers. The default `launcher: auto` runs an
+    # engine in Docker when Docker has its image (on GPU 0 when nvidia-smi works), else from its
+    # uv project in sims/, which the first Simulate sets up. Override `engines.<id>` to pin either.
     # Parameter sets come from profiles/sim-library; `defaultParams` (phantom -> set) and `libraryDir`
     # are config of this plugin (defaults: brainweb-axial -> brainweb-3t, tubes -> tubes-3t,
     # voxel -> WM_3T_default_7pool_bmsim, which needs `pnpm run sim-library:sync`).

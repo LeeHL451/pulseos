@@ -71,8 +71,9 @@ function parseReference(file: string, field: string, value: unknown): Reference 
  * @param value - parsed JSON.
  */
 export function parseEntryMeta(file: string, stem: string, value: unknown): EntryMeta {
-  const meta = object(file, 'meta', value, ['id', 'title', 'source', 'references', 'appliesTo', 'notes'])
+  const meta = object(file, 'meta', value, ['id', 'title', 'source', 'references', 'appliesTo', 'exchangePools', 'notes'])
   if (!Array.isArray(meta.references)) fail(file, 'references', 'must be an array')
+  if (!Number.isInteger(meta.exchangePools) || (meta.exchangePools as number) < 0) fail(file, 'exchangePools', 'must be a non-negative integer')
   const applies = object(file, 'appliesTo', meta.appliesTo, ['tissues', 'fieldStrengthT', 'sequences', 'phantoms'])
   const out: EntryMeta = {
     id: id(file, 'id', meta.id, stem),
@@ -80,6 +81,7 @@ export function parseEntryMeta(file: string, stem: string, value: unknown): Entr
     source: parseSource(file, meta.source),
     references: meta.references.map((r, i) => parseReference(file, `references[${i}]`, r)),
     appliesTo: { tissues: strings(file, 'appliesTo.tissues', applies.tissues) },
+    exchangePools: meta.exchangePools as number,
   }
   if (applies.fieldStrengthT !== undefined) {
     if (typeof applies.fieldStrengthT !== 'number' || !(applies.fieldStrengthT > 0)) fail(file, 'appliesTo.fieldStrengthT', 'must be a positive number')

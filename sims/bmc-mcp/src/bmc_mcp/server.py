@@ -75,6 +75,7 @@ def build_server(out: Path, phantom_dir: Path | None = None):
 
     from .phantoms import VOXEL, PhantomLibrary
     from .simulate import Cancelled, SimulationError, params_hash, simulate, simulate_tissues, write_result
+    from .slab import SETTINGS_KEYS, SliceError, SlicePrescription, write_scout
 
     library = PhantomLibrary(phantom_dir)
 
@@ -107,8 +108,22 @@ def build_server(out: Path, phantom_dir: Path | None = None):
     def list_phantoms() -> dict[str, Any]:
         return {"phantoms": library.all()}
 
+    @mcp.tool(name="phantom_scout", description="Store a T1-weighted scout of a 3D phantom (scout.f32, [nz, ny, nx], peak 1) under resultKey to plan slices on, "
+              "and return the default slice position per orientation (the middle of the brain). Part of pulseos.sim/1, optional.")
+    def phantom_scout(phantom: str, resultKey: str) -> dict[str, Any]:
+        if not KEY_RE.match(resultKey):
+            raise ToolError("resultKey must be 64 lowercase hex digits")
+        brain = library.brain(phantom)
+        if brain is None:
+            raise ToolError(f'phantom "{phantom}" has no volume to plan on' if phantom == VOXEL["id"] else f'unknown phantom "{phantom}"')
+        info_ = brain.info()
+        meta = {"protocol": PROTOCOL, "engine": info(), "phantom": info_, "centres": brain.centres()}
+        parts = write_scout(out, resultKey, brain.scout(), meta)
+        return {"resultKey": resultKey, "parts": parts, "phantomHash": info_["hash"], "centres": meta["centres"]}
+
     @mcp.tool(name="simulate", description="Simulate a pulseq-cest .seq file with a pulseq-cest parameter-set YAML (Bloch-McConnell). "
-              "The Z-spectrum is written to the result directory under resultKey; the reply carries metadata only.")
+              "The Z-spectrum is written to the result directory under resultKey; the reply carries metadata only. "
+              "On the brain phantom a 2D sequence is simulated on one slice or a stack of slices (settings slice, orientation, fov, offset, slices, spacing), a 3D sequence on the whole volume.")
     async def simulate_tool(seqText: str, seqHash: str, phantom: str, resultKey: str, ctx: Context,
                             params: dict[str, Any] | None = None, settings: dict[str, Any] | None = None) -> dict[str, Any]:
         if not KEY_RE.match(resultKey):
@@ -116,8 +131,16 @@ def build_server(out: Path, phantom_dir: Path | None = None):
         brain = library.brain(phantom) if phantom != VOXEL["id"] else None
         if phantom != VOXEL["id"] and brain is None:
             raise ToolError(f'unknown phantom "{phantom}"; phantoms: {", ".join(p["id"] for p in library.all())}')
-        if settings:
-            raise ToolError(f"unknown settings: {', '.join(sorted(settings))}; the bmc engine takes its options from the parameter set")
+        unknown = sorted(set(settings or {}) - set(SETTINGS_KEYS))
+        if unknown:
+            raise ToolError(f"unknown settings: {', '.join(unknown)}; the bmc engine takes its options from the parameter set "
+                            f"and, for a 2D sequence on the brain phantom, the slice ({', '.join(SETTINGS_KEYS)})")
+        if settings and brain is None and SlicePrescription.given(settings):
+            raise ToolError(f"{', '.join(k for k in SETTINGS_KEYS if settings.get(k) is not None)}: the voxel phantom has no slice to choose")
+        try:
+            prescription = SlicePrescription.parse(settings) if settings and SlicePrescription.given(settings) else None
+        except SliceError as error:
+            raise ToolError(str(error)) from error
         if brain is None:
             params_yaml = voxel_yaml(params)
             phantom_info = VOXEL
@@ -140,11 +163,11 @@ def build_server(out: Path, phantom_dir: Path | None = None):
                 if cancel.is_set():
                     raise Cancelled()
                 started = time.perf_counter()
-                result = simulate(seqText, params_yaml, progress) if brain is None else simulate_tissues(seqText, entries, brain.tissues, progress)
+                result = simulate(seqText, params_yaml, progress) if brain is None else simulate_tissues(seqText, entries, brain.tissues, brain.fov, prescription, progress)
                 result.timing["totalMs"] = (time.perf_counter() - started) * 1e3
                 reply = {"resultKey": resultKey, "kind": "spectrum", "spectrum": result.stats, "timing": result.timing,
                          "warnings": result.warnings, "device": "cpu", "phantomHash": phantom_info["hash"],
-                         "paramsHash": params_hash(params_yaml)}
+                         "paramsHash": params_hash(params_yaml), **({"slice": result.slice} if result.slice else {})}
                 meta = {"protocol": PROTOCOL, "engine": info(), "phantom": phantom_info, "seqHash": seqHash, **reply}
                 return {**reply, "parts": write_result(out, resultKey, result, meta)}
 

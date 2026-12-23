@@ -1,7 +1,7 @@
 /**
  * Session records of the simulation service (DSH plugin records) and the `[[sim:...]]` reference.
  */
-import type { SimGrid, SimSettings, SimStats, SpectrumStats } from './contract.ts'
+import type { AppliedSlice, SimGrid, SimSettings, SimStats, SpectrumStats } from './contract.ts'
 
 export const SIM_RUN_RECORD = 'plugin:pulseos/sim-run'
 export const SIM_FAILED_RECORD = 'plugin:pulseos/sim-failed'
@@ -19,6 +19,8 @@ export interface RunParams {
   entries: Record<string, string>
   /** True when the YAML came with the request instead of from the library. */
   inline?: boolean
+  /** MT and CEST pools of the entries used that the engine did not simulate; absent when none. */
+  ignoredPools?: number
 }
 
 interface RunCommon {
@@ -32,6 +34,8 @@ interface RunCommon {
   settings: SimSettings
   /** Absent only in session logs written before parameter sets existed. */
   params?: RunParams
+  /** Present when the engine cut one slice out of a 3D phantom (the settings only say what was asked for). */
+  slice?: AppliedSlice
   /** `sha256:<hex>` over seq, engine, phantom, parameters and settings. */
   resultKey: string
   seqHash: string
@@ -105,7 +109,8 @@ export function formatSimReference(rev: number, phantom: string, engine?: string
 }
 
 /** Engine connection state as `ctx.pulseSim` reports it. */
-export type EngineStatus = 'stopped' | 'starting' | 'ready' | 'unavailable'
+/** `setup`: the engine's first-run setup (environment, phantoms) is running; see {@link EngineState.setup}. */
+export type EngineStatus = 'stopped' | 'starting' | 'setup' | 'ready' | 'unavailable'
 
 /** Progress of a running simulation. */
 export interface Progress { done: number; total: number | null; message: string | null }
@@ -129,11 +134,16 @@ export interface SimJob {
 /** An engine and its connection state. */
 export interface EngineState {
   id: string
-  launcher: 'docker' | 'local' | 'fake'
+  /** What the last start chose; `auto` until the engine has started once. */
+  launcher: 'auto' | 'docker' | 'local' | 'fake'
   status: EngineStatus
   error: string | null
+  /** The running setup step and the tail of its output; non-null only while `status` is `setup`. */
+  setup: { step: string; log: string[] } | null
   info: import('./contract.ts').EngineInfo | null
   phantoms: import('./contract.ts').PhantomInfo[] | null
   /** Phantom used when a request for this engine names none. */
   defaultPhantom: string
+  /** The engine simulates MT and CEST exchange pools; false: the water pool only. */
+  exchange: boolean
 }

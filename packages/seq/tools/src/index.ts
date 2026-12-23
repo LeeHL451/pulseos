@@ -1,6 +1,8 @@
 /**
- * Model-facing PulseOS sequence tools. Every tool works on the calling agent's session; builds
- * go through `ctx.pulseSeq` and are recorded as revisions in the session log.
+ * Model-facing PulseOS sequence tools. Every tool works on the calling agent's session and on its
+ * active sequence (a session holds one or more named sequences; `seq_new_sequence` and
+ * `seq_switch_sequence` change which is active); builds go through `ctx.pulseSeq` and are recorded
+ * as revisions in the session log.
  * @module @pulseos/seq-tools
  */
 import type { Context } from '@deepseek-ai/cordis'
@@ -12,7 +14,7 @@ import {
   ElementIdError, findNavigation, NAVIGATE_RECORD, paramChanges, resolve, roleDiff,
   type NavigateRecord, type NavigationFrame, type SequenceModel,
 } from '@pulseos/seq-protocol'
-import type { BuildOutcome, PulseSeqService } from '@pulseos/seq-service'
+import { SequenceRequestError, type BuildOutcome, type PulseSeqService, type SequenceSummary } from '@pulseos/seq-service'
 import { describeElement, numbered, overview, revisionLine, time, timingReport } from './format.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -46,6 +48,35 @@ const CAUSE = { type: 'string', required: true, description: 'One short line say
 const REV = { type: 'integer', description: 'Revision number; omit for the latest revision.' } as const
 const TEXT = { type: 'string' } as const
 
+/**
+ * Display label of a sequence: its title, else its recipe's sequence name, else its ID.
+ * @param summary - sequence summary.
+ * @returns the label with the ID when they differ, e.g. `Fast GRE (fast_gre)`.
+ */
+export function sequenceLabel(summary: Pick<SequenceSummary, 'id' | 'title' | 'seq'>): string {
+  const display = summary.title ?? summary.seq ?? summary.id
+  return display === summary.id ? display : `${display} (${summary.id})`
+}
+
+function activeLabel(seq: PulseSeqService, session: Session): string {
+  const summary = seq.list(session).find(s => s.active)!
+  return sequenceLabel(summary)
+}
+
+function sequenceList(seq: PulseSeqService, session: Session): string {
+  return seq.list(session).map(s => `${s.active ? '* ' : '  '}${sequenceLabel(s)}: ${s.latestRev === null ? 'not built yet' : `r${s.latestRev} (${s.seq})`}`).join('\n')
+}
+
+/** Run a sequence-list operation, reporting invalid requests as tool argument errors. */
+function sequenceOp<T>(run: () => T): T {
+  try {
+    return run()
+  } catch (error) {
+    if (error instanceof SequenceRequestError) throw new ToolArgsError([error.message])
+    throw error
+  }
+}
+
 function sessionOf(exec: ToolRunContext, tool: string): Session {
   if (exec.agent === undefined) throw new ToolContextUnavailableError(`${tool} requires an owning agent session`)
   return exec.agent.session
@@ -55,19 +86,19 @@ async function modelAt(seq: PulseSeqService, session: Session, rev: number | und
   const revision = rev === undefined ? seq.current(session) : seq.revision(session, rev)
   if (revision === undefined) {
     throw new SequenceStateError(rev === undefined
-      ? 'No sequence has been built in this session yet. Call seq_build first.'
+      ? 'The active sequence has not been built yet. Call seq_build first.'
       : `There is no revision r${rev}.`)
   }
   return { revision, model: await seq.modelOf(session, revision, signal) }
 }
 
-function buildResult(outcome: BuildOutcome, previous: SequenceModel | null): string {
+function buildResult(outcome: BuildOutcome, previous: SequenceModel | null, label: string): string {
   if (!outcome.ok) {
     const { error } = outcome
     throw new SequenceBuildError(`Build failed (${error.kind}${error.line === null ? '' : `, recipe line ${error.line}`}): ${error.message}. The current revision is unchanged.`)
   }
   const { revision, model } = outcome
-  const lines = [`Built ${revisionLine(revision)}. Duration ${time(model.duration)}, ${model.blocks.length} blocks.`]
+  const lines = [`Built ${revisionLine(revision)}. Sequence ${label}, duration ${time(model.duration)}, ${model.blocks.length} blocks.`]
   if (previous !== null) {
     const changes = paramChanges(previous, model)
     if (changes.length > 0) lines.push(`Parameter changes: ${changes.map(c => `${c.id} ${c.before} -> ${c.after}${c.unit ? ` ${c.unit}` : ''}`).join(', ')}.`)
@@ -91,15 +122,16 @@ export function apply(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'seq_status',
-    description: `Show the session's current pulse sequence: revision, parameters with units and IDs, roles with their event IDs, timing markers and the timing check. Call it first to learn element IDs. ${CITE}`,
+    description: `Show the session's active pulse sequence: which sequence is active and the others in the session, revision, parameters with units and IDs, roles with their event IDs, timing markers and the timing check. Call it first to learn element IDs. ${CITE}`,
     parameters: {},
     output: text,
     async execute(_args, exec) {
       const session = sessionOf(exec, 'seq_status')
       const state = seq.state(session)
       const current = state.revisions.at(-1)
-      if (current === undefined) return 'No sequence has been built in this session yet. Call seq_build to build the default 2D GRE recipe.'
-      const lines = [overview(await seq.modelOf(session, current, exec.signal), current, state.revisions.length)]
+      const header = `Active sequence: ${activeLabel(seq, session)}.${seq.list(session).length > 1 ? `\nSequences in this session (* = active):\n${sequenceList(seq, session)}` : ''}`
+      if (current === undefined) return `${header}\nIt has not been built yet. Call seq_build to build the default 2D GRE recipe.`
+      const lines = [header, overview(await seq.modelOf(session, current, exec.signal), current, state.revisions.length)]
       if (state.lastFailure !== null && state.lastFailure.afterRev === current.rev) lines.push(`The last build attempt failed: ${state.lastFailure.error.message}`)
       return lines.join('\n')
     },
@@ -107,7 +139,7 @@ export function apply(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'seq_build',
-    description: 'Build a sequence from a bundled recipe as a new revision: the first build of a session, or starting over. Bundled recipes: gre2d (2D spoiled gradient echo).',
+    description: `Build the active sequence from a bundled recipe as a new revision: its first build, or starting over. To keep the current sequence and start another one, call seq_new_sequence first. Bundled recipes: ${seq.templates().map(t => `${t.name} (${t.title})`).join(', ')}. Recipes named pypulseq_* are pypulseq's example sequences: they have no parameters, and their element roles are derived from block contents (IDs like epi:readout.adc@rep=0,n=5, where rep counts excitations and n counts repeats of a role within one repetition); change them with seq_edit_recipe.`,
     parameters: {
       recipe: { type: 'string', description: 'Bundled recipe name; default gre2d.' },
       params: { type: 'array', description: 'Optional parameter overrides in SI units.', items: { type: 'object', additionalProperties: false, properties: { name: { type: 'string', required: true }, value: { type: 'number', required: true } } } },
@@ -119,7 +151,7 @@ export function apply(ctx: Context): void {
       const current = seq.current(session)
       const previous = current === undefined ? null : await seq.modelOf(session, current, exec.signal)
       const params = Object.fromEntries((args.params ?? []).map(p => [p.name, p.value]))
-      return buildResult(await seq.build(session, { cause: args.cause, author: 'model', bundled: args.recipe ?? 'gre2d', params }, exec.signal), previous)
+      return buildResult(await seq.build(session, { cause: args.cause, author: 'model', bundled: args.recipe ?? 'gre2d', params }, exec.signal), previous, activeLabel(seq, session))
     },
   }))
 
@@ -136,7 +168,7 @@ export function apply(ctx: Context): void {
       if (args.params.length === 0) throw new ToolArgsError(['params must name at least one parameter'])
       const { model } = await modelAt(seq, session, undefined, exec.signal)
       const params = Object.fromEntries(args.params.map(p => [p.name, p.value]))
-      return buildResult(await seq.build(session, { cause: args.cause, author: 'model', params }, exec.signal), model)
+      return buildResult(await seq.build(session, { cause: args.cause, author: 'model', params }, exec.signal), model, activeLabel(seq, session))
     },
   }))
 
@@ -194,7 +226,7 @@ export function apply(ctx: Context): void {
         if (count !== 1) throw new ToolArgsError([`edits[${index}].old_text occurs ${count} times in the current recipe; it must occur exactly once`])
         source = source.replace(edit.old_text, () => edit.new_text)
       }
-      return buildResult(await seq.build(session, { cause: args.cause, author: 'model', recipeSource: source }, exec.signal), previous)
+      return buildResult(await seq.build(session, { cause: args.cause, author: 'model', recipeSource: source }, exec.signal), previous, activeLabel(seq, session))
     },
   }))
 
@@ -242,7 +274,7 @@ export function apply(ctx: Context): void {
       const session = sessionOf(exec, 'seq_restore')
       const { model } = await modelAt(seq, session, undefined, exec.signal)
       if (seq.revision(session, args.rev) === undefined) throw new SequenceStateError(`There is no revision r${args.rev}.`)
-      return buildResult(await seq.build(session, { cause: args.cause, author: 'model', restore: args.rev }, exec.signal), model)
+      return buildResult(await seq.build(session, { cause: args.cause, author: 'model', restore: args.rev }, exec.signal), model, activeLabel(seq, session))
     },
   }))
 
@@ -274,9 +306,61 @@ export function apply(ctx: Context): void {
         ...(args.frame === undefined ? {} : { frame: args.frame as NavigationFrame }),
       })
       if (!result.ok) throw new ToolArgsError([`at r${revision.rev}: ${result.reason}`])
-      appendPluginRecord(session, NAVIGATE_RECORD, { rev: revision.rev, select: result.select, view: result.view, label: result.label })
+      appendPluginRecord(session, NAVIGATE_RECORD, { sequence: seq.active(session), rev: revision.rev, select: result.select, view: result.view, label: result.label })
       const more = result.matches > 1 ? ` ${result.matches} repetitions match; this is the first. Narrow it with loop.` : ''
       return `The viewer shows [[${result.select}]] at r${revision.rev}: ${result.label}, ${time(result.view.t0)} to ${time(result.view.t1)}.${more}`
     },
   }))
+
+  ctx.tools.register(defineTool({
+    name: 'seq_list_sequences',
+    description: 'List the sequences of this session (a session can hold several, e.g. variants of a protocol) with their latest revision; * marks the active one, which the other seq_* tools act on.',
+    parameters: {},
+    output: text,
+    async execute(_args, exec) {
+      const session = sessionOf(exec, 'seq_list_sequences')
+      return `Sequences (* = active):\n${sequenceList(seq, session)}`
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'seq_new_sequence',
+    description: 'Add a new sequence to this session and make it active, keeping the current one and its history. '
+      + 'start: "recipe" builds a bundled recipe (default gre2d), "copy" starts from the active sequence\'s latest revision (recipe and parameters), "empty" builds nothing yet.',
+    parameters: {
+      title: { type: 'string', required: true, description: 'Short title, e.g. "GRE TE sweep"; the sequence ID is derived from it.' },
+      start: { type: 'string', enum: ['recipe', 'copy', 'empty'], description: 'How the new sequence starts; default recipe.' },
+      recipe: { type: 'string', description: 'Bundled recipe for start=recipe; default gre2d.' },
+      cause: CAUSE,
+    },
+    output: text,
+    async execute(args, exec) {
+      const session = sessionOf(exec, 'seq_new_sequence')
+      const start = args.start ?? 'recipe'
+      const from = seq.active(session)
+      if (start === 'copy' && seq.current(session) === undefined) throw new SequenceStateError('The active sequence has not been built yet; there is nothing to copy.')
+      const id = sequenceOp(() => seq.createSequence(session, { title: args.title, author: 'model' }))
+      const label = activeLabel(seq, session)
+      if (start === 'empty') return `Created sequence ${label}; it is active and not built yet.`
+      const outcome = await seq.build(session, {
+        sequence: id, cause: args.cause, author: 'model',
+        ...(start === 'copy' ? { copyFrom: { sequence: from } } : { bundled: args.recipe ?? 'gre2d' }),
+      }, exec.signal)
+      return `Created sequence ${label}; it is active.\n${buildResult(outcome, null, label)}`
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'seq_switch_sequence',
+    description: 'Make another sequence of this session active (see seq_list_sequences). The other seq_* tools and the user\'s viewer then act on it.',
+    parameters: { id: { type: 'string', required: true, description: 'Sequence ID.' } },
+    output: text,
+    async execute(args, exec) {
+      const session = sessionOf(exec, 'seq_switch_sequence')
+      sequenceOp(() => { seq.selectSequence(session, args.id, 'model') })
+      const current = seq.current(session)
+      return `Active sequence: ${activeLabel(seq, session)}, ${current === undefined ? 'not built yet' : `at r${current.rev}`}.`
+    },
+  }))
+
 }

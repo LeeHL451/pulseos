@@ -24,5 +24,6 @@
     ],
     "fieldStrengthT": 3
   },
+  "exchangePools": 3,
   "notes": "Upstream pulseq-cest-library file sim-library/Liu2013_7T/WM_3T_Liu2013_4pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
 }

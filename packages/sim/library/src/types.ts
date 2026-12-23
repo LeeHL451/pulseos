@@ -19,6 +19,8 @@ export interface EntryMeta {
   source: EntrySource
   references: Reference[]
   appliesTo: { tissues: string[]; fieldStrengthT?: number; sequences?: string[]; phantoms?: string[] }
+  /** MT and CEST pools besides water: 1 for a non-empty `mt_pool` plus the keys of `cest_pool`. An engine that simulates the water pool only ignores them. */
+  exchangePools: number
   notes?: string
 }
 
@@ -60,6 +62,8 @@ export interface ParamSetInfo {
   phantoms: string[]
   /** Every entry of the set has its YAML (upstream entries are synced). */
   available: boolean
+  /** MT and CEST pools of the set's distinct entries, added up; 0 for a water-only set. */
+  exchangePools: number
   sources: EntrySource['kind'][]
   references: Reference[]
 }

@@ -36,6 +36,7 @@ export function listSets(library: Library, phantom?: string): ParamSetInfo[] {
     return {
       id: set.id, title: set.title, description: set.description, implicit: set.implicit, phantoms: set.phantoms,
       available: entries.every(entry => entry.yaml !== null),
+      exchangePools: entries.reduce((sum, entry) => sum + entry.meta.exchangePools, 0),
       sources: [...new Set(entries.map(entry => entry.meta.source.kind))].toSorted(),
       references: [...references.values()],
     }

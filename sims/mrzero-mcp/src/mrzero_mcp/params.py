@@ -6,7 +6,8 @@ parses the YAML once at the tool boundary into frozen :class:`TissueParams`, one
 
 MRzero models the water pool only. ``water_pool.f`` is the proton density, ``t1``/``t2`` are in
 seconds (or ``r1``/``r2`` in 1/s). ``b0_inhom`` and ``rel_b1`` are per entry in the YAML format but global for MRzero's
-B0 and B1 maps, so entries must agree.
+B0 and B1 maps, so entries must agree. The MT and CEST pools of the entries in use are not simulated; their
+count is reported as ``ignoredPools`` in the reply, summed over the distinct entries.
 """
 from __future__ import annotations
 
@@ -60,13 +61,14 @@ class ResolvedParams:
     set: str
     hash: str
     tissues: dict[str, TissueParams]
-    warnings: tuple[str, ...]
+    ignored_pools: int
 
     def reply(self) -> dict[str, Any]:
         return {
             "set": self.set,
             "hash": self.hash,
             "tissues": {name: {"entry": p.entry, "t1": p.t1, "t2": p.t2, "pd": p.pd} for name, p in self.tissues.items()},
+            **({"ignoredPools": self.ignored_pools} if self.ignored_pools else {}),
         }
 
 
@@ -144,11 +146,8 @@ def resolve_params(raw: dict[str, Any], phantom: PhantomMaps) -> ResolvedParams:
         parsed[tissue] = by_entry[ref["id"]]
     entries = list(by_entry.values())
     _check_global(entries)
-    warnings = tuple(
-        f'entry "{p.entry}" has {p.extra_pools} MT/CEST pool{"s" if p.extra_pools != 1 else ""}; MRzero simulates the water pool only '
-        "and ignores them. Use the Bloch-McConnell engine for exchange effects."
-        for p in entries if p.extra_pools)
-    return ResolvedParams(set=set_id, hash=raw["hash"], tissues=parsed, warnings=warnings)
+    ignored = sum(p.extra_pools for p in entries)
+    return ResolvedParams(set=set_id, hash=raw["hash"], tissues=parsed, ignored_pools=ignored)
 
 
 def apply_params(phantom: PhantomMaps, tissues: dict[str, TissueParams]) -> PhantomMaps:

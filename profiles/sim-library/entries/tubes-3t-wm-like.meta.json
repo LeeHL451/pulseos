@@ -21,5 +21,6 @@
       "tubes"
     ]
   },
+  "exchangePools": 0,
   "notes": "Numbers copied unchanged from phantoms.py: T1 0.83 s, T2 0.075 s, PD 0.7. Same numbers as BrainWeb wm. Vial position and radius belong to the phantom, not to this entry."
 }

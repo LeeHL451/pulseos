@@ -20,5 +20,6 @@
     ],
     "fieldStrengthT": 3
   },
+  "exchangePools": 1,
   "notes": "Upstream pulseq-cest-library file sim-library/phantoms/creatine/creatine_3T_pH6.4_T22C_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
 }

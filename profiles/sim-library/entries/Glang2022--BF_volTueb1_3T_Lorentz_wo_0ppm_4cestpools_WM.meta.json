@@ -15,5 +15,6 @@
     ],
     "fieldStrengthT": 3
   },
+  "exchangePools": 5,
   "notes": "Upstream pulseq-cest-library file sim-library/Glang2022/BF_volTueb1_3T_Lorentz_wo_0ppm_4cestpools_WM.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync. The YAML has no header comment naming a source, so no reference is recorded."
 }

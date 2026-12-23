@@ -25,7 +25,7 @@ packages/<group>/    PulseOS DSH plugins (pnpm workspace)
   seq/service          ctx.pulseSeq: confined builds, session revisions, model store
   seq/tools            seq_* model tools (status, build, set params, edit recipe, diff, ...)
   seq/refs             [[element id]] references in user messages -> logged model context
-  seq/viewer           Web client: right-sidebar waveform viewer, inspector, reference chips
+  seq/viewer           Web client: right-sidebar waveform viewer, inspector, k-space trajectory tab, reference chips
   app/brand            Web client: PulseOS mark, wordmark and hero banner in DSH's brand slots
   sim/protocol         pulseos.sim/1 MCP tool contract, simulation records, [[sim:...]] tokens
   sim/library          parameter-set loader and resolver (pulseq-cest YAML library)
@@ -58,13 +58,7 @@ pnpm run bootstrap
 
 ## Simulator (optional)
 
-The Simulation page and the `sim_*` tools run the sequence through a simulation engine: an MCP server that `ctx.pulseSim` starts on demand. By default it is MRzero in Docker on GPU 0:
-
-```sh
-docker build -t pulseos/mrzero-mcp:dev sims/mrzero-mcp
-```
-
-Without Docker or a GPU, see [sims/README.md](sims/README.md) for the `local` launcher and CPU settings. Everything else works without an engine; the page then shows it as unavailable.
+The Simulation page and the `sim_*` tools run the sequence through a simulation engine: an MCP server that `ctx.pulseSim` starts on demand. Nothing to configure: open the Simulation tab and press Simulate. On a machine without Docker, the first run sets the engine up (a uv environment and the BrainWeb phantoms; minutes, needs network). `pnpm run sim:setup` does that ahead of time. On the lab GPU box, with the Docker image built (`docker build -t pulseos/mrzero-mcp:dev sims/mrzero-mcp`), the engine runs in Docker on GPU 0. See [sims/README.md](sims/README.md).
 
 ## Run
 
@@ -73,7 +67,7 @@ pnpm run web               # DSH Web UI with the PulseOS overlay
 pnpm run dsh <profile> ... # any DSH profile with the overlay, e.g. `pnpm run dsh headless "task"`
 ```
 
-In the Web UI, the sequence viewer opens on the right as soon as a session exists, showing "No sequence built yet" until something is built. Ask the model to build the sequence (for example "Build the 2D GRE"), or click "Build gre2d with defaults". If you close the viewer it stays closed for that session; reopen it from the right sidebar's "+" as "Sequence viewer". Click an element to inspect it, press `R` or "Reference in chat" to put it into your message, or type `@` and pick from "Sequence". Without a model key, the viewer's empty state can still build the default recipe.
+In the Web UI, the sequence viewer opens on the right as soon as a session exists, showing the "Start from template" page until something is built: a grid of templates with waveform previews, and "Start from scratch", which hands a description of a new sequence to the model. Pick a template, ask the model to build the sequence (for example "Build the 2D GRE"), or click "Build gre2d with defaults". If you close the viewer it stays closed for that session; reopen it from the right sidebar's "+" as "Sequence viewer". A session can hold several sequences (variants of a protocol, say): the tabs above the toolbar switch between them, "＋ New" adds one (a copy of the current sequence, the gre2d defaults, or empty), and Rename and Delete manage them; the model has `seq_new_sequence`, `seq_switch_sequence` and `seq_list_sequences`. A workspace is one project; see [packages/seq/service](packages/seq/service/README.md#workspaces-sessions-and-sequences) for the hierarchy. Click an element to inspect it, press `R` or "Reference in chat" to put it into your message, or type `@` and pick from "Sequence". Without a model key, the viewer's empty state can still build the default recipe. The toolbar's "New…" reopens that page to build one of pypulseq's example sequences (EPI, TSE, HASTE, MPRAGE, ...) as the active sequence's next revision, and "Open .seq…" renders any `.seq` file read-only without adding it to the session.
 
 `web` without `--port` serves on the first free port from 3080 upward (3081, 3082… when another checkout on a shared server already holds 3080) and prints the chosen URL; open the `dsh web:` link, which carries the login token. An explicit `--port <port>` is used as given and fails if that port is taken.
 
@@ -104,7 +98,7 @@ Scanner limits live in `profiles/scanner/<id>.json`. The default is `generic` (3
 
 ## Simulation parameter library
 
-A simulation names a parameter set, a map from tissue to a pulseq-cest YAML entry in `profiles/sim-library/`. Engines read the same YAML, so one library serves MRzero and Bloch-McConnell engines. Entries from the upstream [pulseq-cest-library](https://github.com/kherz/pulseq-cest-library) are pinned by sidecar but not committed, because upstream has no license. Download them with `pnpm run sim-library:sync` (into `.pulseos-data/sim-library/`). The Simulation panel simulates the revision the Sequence tab shows, with the set picked in its params picker (default per phantom: `brainweb-3t`, `tubes-3t`); every run records the set it used. See [profiles/sim-library/README.md](profiles/sim-library/README.md).
+A simulation names a parameter set, a map from tissue to a pulseq-cest YAML entry in `profiles/sim-library/`. Engines read the same YAML, so one library serves MRzero and Bloch-McConnell engines. Entries from the upstream [pulseq-cest-library](https://github.com/kherz/pulseq-cest-library) are pinned by sidecar but not committed, because upstream has no license. The first simulation that needs them downloads them into `.pulseos-data/sim-library/` (`pnpm run sim-library:sync` does it ahead of time). The Simulation panel simulates the revision the Sequence tab shows, with the set picked in its params picker (default per phantom: `brainweb-3t`, `tubes-3t`); every run records the set it used. See [profiles/sim-library/README.md](profiles/sim-library/README.md).
 
 ## License
 

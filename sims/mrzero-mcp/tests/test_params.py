@@ -140,13 +140,19 @@ def test_b0_inhom_shifts_the_b0_map_in_hz_and_rel_b1_scales_b1() -> None:
     np.testing.assert_allclose(applied.B1, phantom.B1 * 0.8, rtol=1e-6)
 
 
-def test_exchange_pools_are_ignored_with_a_warning_naming_the_entry() -> None:
+def test_exchange_pools_are_counted_as_ignored_without_a_warning() -> None:
     extra = "mt_pool: {f: 0.1, t1: 1, t2: 1e-5, k: 20, dw: -2.5, lineshape: SuperLorentzian}\ncest_pool: {amide: {f: 0.001, t1: 1, t2: 0.1, k: 30, dw: 3.5}, noe: {f: 0.002, t1: 1, t2: 0.1, k: 20, dw: -3.5}}\n"
-    params = uniform(extra=extra)
-    warnings = run(params).warnings
-    assert len(warnings) == 1
-    assert 'entry "uniform-entry" has 3 MT/CEST pools' in warnings[0] and "Bloch-McConnell" in warnings[0]
-    assert run(library_params("tubes-3t")).warnings == []
+    result = run(uniform(extra=extra))
+    assert result.warnings == []
+    assert result.params["ignoredPools"] == 3
+
+
+def test_ignored_pools_sum_over_distinct_entries_and_are_omitted_when_none() -> None:
+    cest = "cest_pool: {amide: {f: 0.001, t1: 1, t2: 0.1, k: 30, dw: 3.5}}\n"
+    params = uniform(extra=cest)
+    params["tissues"]["gm-like"] = {"id": "other-entry", "yaml": entry_yaml(extra="mt_pool: {f: 0.1, t1: 1, t2: 1e-5, k: 20, dw: -2.5}\n")}
+    assert run(params).params["ignoredPools"] == 2
+    assert "ignoredPools" not in run(library_params("tubes-3t")).params
 
 
 def single(text: str) -> dict:
@@ -167,24 +173,3 @@ def test_water_pool_given_as_rates_is_converted_to_times() -> None:
     assert (rates.pd, rates.t1, rates.t2) == (0.8, 2.0, 0.05)
     times = single(entry_yaml(f=0.8, t1=2.0, t2=0.05))
     assert run(single("water_pool: {f: 0.8, r1: 0.5, r2: 20}\nb0: 3\n")).stats["tissueMeans"] == run(times).stats["tissueMeans"]
-
-
-def test_a_3d_phantom_is_simulated_on_one_axial_slice() -> None:
-    from mrzero_mcp.phantoms import BRAINWEB_3D_SLICE_Z, PhantomMaps, axial_slice
-
-    shape = (4, 4, 10)
-    z = np.arange(10, dtype=np.float32).reshape(1, 1, 10) * np.ones(shape, np.float32)
-    volume = PhantomMaps(
-        id="cube", title="cube", description="", fov=(0.04, 0.04, 0.1), PD=np.ones(shape, np.float32), T1=z, T2=z, T2dash=z, D=z,
-        B0=z, B1=z[None], tissues={"a": np.ones(shape, np.float32)},
-    )
-    centre = axial_slice(volume, 0.0)
-    assert centre.PD.shape == (4, 4, 1) and centre.B1.shape == (1, 4, 4, 1)
-    assert float(centre.T1[0, 0, 0]) == 5 and centre.fov == (0.04, 0.04, 0.01)
-    assert float(axial_slice(volume, -0.05).T1[0, 0, 0]) == 0
-    assert float(axial_slice(volume, 0.049).T1[0, 0, 0]) == 9
-    assert float(axial_slice(volume).T1[0, 0, 0]) == int(np.floor(BRAINWEB_3D_SLICE_Z / 0.01 + 5))
-    with pytest.raises(ValueError, match="outside the phantom"):
-        axial_slice(volume, 0.06)
-    flat = axial_slice(centre, 0.04)
-    assert flat is centre

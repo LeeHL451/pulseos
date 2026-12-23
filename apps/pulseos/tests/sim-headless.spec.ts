@@ -31,6 +31,9 @@ const SCRIPT: ScriptStep[] = [
   { tool: 'sim_run', input: { phantom: 'voxel', cause: 'Z-spectrum with the default set, not synced' } },
   { tool: 'sim_run', input: { phantom: 'voxel', params_yaml: 'water_pool: {f: 1.0, t1: 1.0, t2: 0.04}\nb0: 3\n', params_name: 'water-only', cause: 'Z-spectrum' } },
   { tool: 'sim_summary', input: { phantom: 'voxel' } },
+  { tool: 'sim_run', input: { phantom: 'brain-cest', params: 'brainweb-3t', orientation: 'coronal', slice: -30, fov: 100, cause: 'coronal slice of the 3D brain' } },
+  { tool: 'sim_run', input: { phantom: 'brain-cest', params: 'brainweb-3t', orientation: 'oblique', cause: 'a bad orientation' } },
+  { tool: 'sim_run', input: { phantom: 'brain-cest', params: 'brainweb-3t', slice: 95, cause: 'a slice outside the phantom' } },
   { text: 'At flip 30 [[sim:r2/tubes]] the vials are brighter than at flip 15 [[sim:r1/tubes]].' },
 ]
 
@@ -49,7 +52,7 @@ describe('dsh headless: build, simulate and explain the contrast in one turn', (
     scratch = await mkdtemp(join(tmpdir(), 'pulseos-sim-headless-'))
     const overlay = join(scratch, 'test.patch.yml')
     await writeFile(overlay, `- id: pulseos-seq-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    confine: ${landlockAbi >= 4}\n`
-      + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    engines:\n      fake:\n        launcher: fake\n        fakeDelayMs: 1\n`)
+      + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    libraryBaseUrl: http://127.0.0.1:1\n    engines:\n      fake:\n        launcher: fake\n        fakeDelayMs: 1\n`)
     const child = spawn(process.execPath, [join(repo, 'scripts/dsh.mjs'), 'headless', '--patch', overlay, 'Build the GRE, simulate it and explain the contrast'], {
       env: { ...process.env, DSH_HOME: join(scratch, 'home'), DEEPSEEK_BASE_URL: llm.url, DEEPSEEK_API_KEY: 'mock-key' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -76,6 +79,7 @@ describe('dsh headless: build, simulate and explain the contrast in one turn', (
       ['sim_run', false], ['sim_run', false], ['sim_run', true], ['sim_summary', false],
       ['sim_run', false], ['sim_run', true], ['sim_summary', false],
       ['sim_run', true], ['sim_run', false], ['sim_summary', false],
+      ['sim_run', false], ['sim_run', true], ['sim_run', true],
     ])
     expect(results[0]!.text).toContain('no sequence has been built in this session yet')
     expect(results[3]!.text).toContain('Simulation [[sim:r1/tubes]]: r1 (gre2d) on phantom tubes with fake 1')
@@ -93,12 +97,16 @@ describe('dsh headless: build, simulate and explain the contrast in one turn', (
     expect(results[13]!.text).toContain('Z-spectrum (one voxel): 17 offsets from -4 to 4 ppm at 3 T')
     expect(results[13]!.text).toContain('Parameters: inline YAML "water-only" for every tissue')
     expect(results[13]!.text).toMatch(/APT point \(3\.5 ppm\): Z = [\d.]+, MTRasym = [\d.]+%/)
+    expect(results[15]!.text).toContain('Slice: coronal · -25 mm · FOV 100 × 80 mm, 16.7 mm thick')
+    expect(results[15]!.text).toContain('Z-spectrum (mean over gm and wm;')
+    expect(results[16]!.text).toContain('orientation')
+    expect(results[17]!.text).toContain('slice 95 mm is outside the phantom')
     await expect(results.map(r => `## ${r.tool}${r.isError ? ' (error)' : ''}\n${normalize(r.text)}`).join('\n\n'))
       .toMatchFileSnapshot('./__snapshots__/headless-sim-tool-results.md')
   })
 
   it('stores each distinct result once, by content key', async () => {
     const entries = (await readdir(join(scratch, 'data/sim'))).filter(name => /^[0-9a-f]{64}$/.test(name))
-    expect(entries).toHaveLength(4)
+    expect(entries).toHaveLength(5)
   })
 })

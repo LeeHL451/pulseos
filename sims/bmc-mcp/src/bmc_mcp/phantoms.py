@@ -3,7 +3,8 @@
 - ``voxel``: one voxel whose pools come from the parameter set (the Z-spectrum of one tissue).
 - ``brainweb-3d``: the whole head of BrainWeb subject 04 at 2 mm isotropic, as tissue fraction
   maps (gm, wm, csf, vessels, fat). The engine simulates one Z-spectrum per tissue and stores the
-  maps with them, so a viewer can mix the spectrum of any voxel. Prepared once by
+  maps with them, so a viewer can mix the spectrum of any voxel. A 2D sequence is simulated on one
+  slice of it (settings ``slice``, ``orientation``, ``fov``; see :mod:`slab`). Prepared once by
   :func:`prepare_brainweb_3d` (needs network) as ``<phantom dir>/brainweb-3d.npz``; the same grid
   and tissues as the MRzero engine's ``brainweb-3d``.
 
@@ -20,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from .slab import SCOUT_TISSUES, brain_centres
 
 BRAINWEB_3D_FILE = "brainweb-3d.npz"
 BRAINWEB_URL = "https://brainweb.bic.mni.mcgill.ca/cgi/brainweb1"
@@ -61,6 +64,15 @@ class TissuePhantom:
         for name in self.names:
             digest.update(np.ascontiguousarray(self.tissues[name], dtype="<f4").tobytes())
         return f"sha256:{digest.hexdigest()}"
+
+    def scout(self) -> np.ndarray:
+        """A T1-weighted picture to plan slices on, indexed [x, y, z]: each tissue's :data:`slab.SCOUT_TISSUES` value times its fraction."""
+        return sum(SCOUT_TISSUES.get(name, 0.2) * fraction for name, fraction in self.tissues.items())
+
+    def centres(self) -> dict[str, float]:
+        """The default slice position per orientation: the middle of the brain (see :func:`slab.brain_centres`)."""
+        parenchyma = [self.tissues[n] for n in ("gm", "wm") if n in self.tissues]
+        return brain_centres(sum(parenchyma) if parenchyma else None, self.fov)
 
     def info(self) -> dict:
         nx, ny, nz = self.tissues[self.names[0]].shape
@@ -115,7 +127,8 @@ def brainweb_3d(directory: Path) -> TissuePhantom | None:
             id="brainweb-3d",
             title="BrainWeb brain, 3D",
             description="BrainWeb subject 04, whole head at 2 mm isotropic. One Z-spectrum per tissue (gm, wm, csf, vessels, fat) "
-                        "from the parameter set; a voxel's spectrum mixes them by its tissue fractions and proton densities.",
+                        "from the parameter set; a voxel's spectrum mixes them by its tissue fractions and proton densities. "
+                        "A 2D sequence is simulated on one slice (settings slice, orientation, fov; default the middle of the brain, axial).",
             fov=tuple(float(v) for v in data["FOV"]),  # type: ignore[arg-type]
             tissues={k.removeprefix("tissue_"): data[k].astype(np.float32) for k in data.files if k.startswith("tissue_")},
         )

@@ -20,5 +20,6 @@
     ],
     "fieldStrengthT": 3
   },
+  "exchangePools": 2,
   "notes": "Upstream pulseq-cest-library file sim-library/Heo2019_3T/WM_3T_Heo2019_4pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
 }

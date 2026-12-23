@@ -18,6 +18,8 @@ from typing import Callable
 import numpy as np
 import yaml
 
+from .slab import SliceError, SlicePrescription, cut_slab
+
 # Offsets at least this far from water are M0 scans when the sequence names no ``M0_offset``
 # (BMCTool's own normalisation threshold).
 M0_THRESHOLD_PPM = 295.0
@@ -46,9 +48,11 @@ class Result:
     timing: dict[str, float]
     warnings: list[str] = field(default_factory=list)
     # Phantoms with tissue maps: Z per tissue [T, n] (offsets as in ``spectrum``) and the
-    # proton-density-weighted tissue fractions [T, nz, ny, nx], tissues in ``stats["tissues"]`` order.
+    # proton-density-weighted tissue fractions [T, nz, nv, nu] (one slab, nz = 1, for a 2D sequence), tissues in ``stats["tissues"]`` order.
     tissue_z: np.ndarray | None = None
     tissue_maps: np.ndarray | None = None
+    # The slice cut out of a 3D phantom (see :func:`slab.cut_slab`); None when the whole phantom was simulated.
+    slice: dict | None = None
 
 
 def params_hash(params_yaml: str) -> str:
@@ -142,13 +146,23 @@ def _stats(offsets: np.ndarray, z: np.ndarray, asym: np.ndarray, m0: float | Non
 
 
 def simulate(seq_text: str, params_yaml: str, progress: Callable[[int, int], None]) -> Result:
+    """Z-spectrum of one voxel (the pools of ``params_yaml``)."""
+    t = time.perf_counter()
+    seq = _sequence(seq_text)
+    parse_ms = (time.perf_counter() - t) * 1e3
+    result = simulate_sequence(seq, params_yaml, progress)
+    result.timing["parseMs"] += parse_ms
+    return result
+
+
+def simulate_sequence(seq, params_yaml: str, progress: Callable[[int, int], None]) -> Result:
+    """:func:`simulate` for a sequence that is already parsed (see :func:`_sequence`)."""
     from bmctool.simulation.BMCSim import BMCSim
 
     timing: dict[str, float] = {}
     warnings: list[str] = []
     t = time.perf_counter()
     params, pools = _parameters(params_yaml)
-    seq = _sequence(seq_text)
     definitions = seq.definitions
     if "offsets_ppm" not in definitions:
         raise SimulationError("the sequence has no offsets_ppm definition; the bmc engine simulates pulseq-cest sequences, "
@@ -209,25 +223,111 @@ def simulate(seq_text: str, params_yaml: str, progress: Callable[[int, int], Non
                   stats=_stats(offsets, z, asym, m0, int(is_m0.sum()), params, pools), timing=timing, warnings=warnings)
 
 
+#: Distinct kz moments closer than this fraction of the largest one are the same.
+KZ_RELATIVE_TOLERANCE = 1e-3
+#: ... and moments closer than this [1/m] are the same whatever the largest one (a 3D sequence steps kz by 1/FOVz, 10 1/m or more).
+KZ_ABSOLUTE_TOLERANCE = 1e-3
+
+
+def _gradient_moment(gradient) -> float:
+    """Area of a gradient event [Hz/m * s = 1/m]."""
+    if gradient.type == "trap":
+        return float(gradient.amplitude * (gradient.flat_time + (gradient.rise_time + gradient.fall_time) / 2))
+    return float(gradient.area)
+
+
+def _moment_in_window(gradient, start: float, end: float) -> float:
+    """Integral of |gradient| over the block times ``start``..``end`` [1/m]; the absolute value, so blips of both signs count."""
+    if gradient.type == "trap":
+        times = gradient.delay + np.cumsum([0.0, gradient.rise_time, gradient.flat_time, gradient.fall_time])
+        values = np.array([0.0, gradient.amplitude, gradient.amplitude, 0.0])
+    else:
+        times, values = gradient.delay + np.asarray(gradient.tt, dtype=float), np.asarray(gradient.waveform, dtype=float)
+    inside = times[(times > start) & (times < end)]
+    grid = np.concatenate([[start], inside, [end]])
+    return float(np.trapezoid(np.abs(np.interp(grid, times, values, left=0.0, right=0.0)), grid))
+
+
+def is_3d(seq) -> bool:
+    """Whether the sequence phase-encodes along z (kz), i.e. is a 3D acquisition.
+
+    Two rules; either makes the sequence 3D.
+
+    - Between readouts: for each ADC block take the z-gradient moment accumulated since the most recent
+      block that has an RF pulse (the moment restarts at zero after that block, and includes the ADC
+      block's own z gradient). The ADC blocks do not all have the same moment (spread above a relative
+      and an absolute tolerance).
+    - Within a readout: a z gradient carries moment while an ADC samples, as in a single-shot 3D
+      readout that blips kz inside one long ADC. Every offset then has the same total moment, so the
+      first rule cannot see it.
+
+    Otherwise it is 2D: this includes pulseq-cest sequences with a bare ADC and no imaging readout, and
+    multi-slice 2D sequences, which move the slice with the RF frequency and keep the z gradients the same.
+
+    Not detected: a spin-echo 3D sequence that phase-encodes kz before the refocusing pulse, with one
+    ADC per kz step. The moment restarts at the refocusing pulse, so every ADC reads the same value.
+    """
+    moment, at_adc = 0.0, []
+    for number, event in sorted(seq.block_events.items()):
+        has_rf, has_gz, has_adc = event[1] != 0, event[4] != 0, event[5] != 0  # event: delay, rf, gx, gy, gz, adc, ext
+        block = seq.get_block(number) if has_gz else None
+        if has_gz and has_adc:
+            adc = block.adc
+            if _moment_in_window(block.gz, adc.delay, adc.delay + adc.num_samples * adc.dwell) > KZ_ABSOLUTE_TOLERANCE:
+                return True
+        if has_rf:
+            moment = 0.0
+            continue
+        if has_gz:
+            moment += _gradient_moment(block.gz)
+        if has_adc:
+            at_adc.append(moment)
+    if not at_adc:
+        return False
+    spread = max(at_adc) - min(at_adc)
+    return spread > max(KZ_ABSOLUTE_TOLERANCE, KZ_RELATIVE_TOLERANCE * max(abs(m) for m in at_adc))
+
+
 #: Tissues whose voxels make up the reported mean spectrum of a brain phantom, when it has them.
 PARENCHYMA = ("gm", "wm")
 
 
-def simulate_tissues(seq_text: str, entries: dict[str, str], fractions: dict[str, np.ndarray],
-                     progress: Callable[[int, int], None]) -> Result:
+def simulate_tissues(seq_text: str, entries: dict[str, str], fractions: dict[str, np.ndarray], phantom_fov: tuple[float, float, float],
+                     prescription: SlicePrescription | None, progress: Callable[[int, int], None]) -> Result:
     """One Z-spectrum per distinct YAML, then the maps a viewer needs to mix any voxel's spectrum.
 
-    ``entries`` maps each tissue of ``fractions`` to its YAML text. A voxel's Z is
-    sum_t(w_t Z_t) / sum_t(w_t) with w_t = water_pool.f of the tissue times its fraction in the voxel.
-    The reported spectrum is that mix over all voxels of gm and wm (all tissues when there are none).
+    ``entries`` maps each tissue of ``fractions`` (indexed [x, y, z]) to its YAML text; ``phantom_fov`` is
+    the phantom's extent in metres. A voxel's Z is sum_t(w_t Z_t) / sum_t(w_t) with w_t = water_pool.f of
+    the tissue times its fraction in the voxel. The reported spectrum is that mix over all voxels of gm and
+    wm (all tissues when there are none).
+
+    A 2D sequence (see :func:`is_3d`) is simulated on the slab ``prescription`` names (``None``: the middle
+    of the brain, axial, the whole in-plane extent), so the maps and the mean cover that slab only; a 3D
+    sequence takes the whole volume, and a prescription it ignores is warned about.
     """
+    t = time.perf_counter()
+    seq = _sequence(seq_text)
+    three_d = is_3d(seq)
+    parse_ms = (time.perf_counter() - t) * 1e3
     names = sorted(fractions)
+    maps_xyz = [fractions[n] for n in names]
+    applied, warnings = None, []
+    if three_d:
+        if prescription is not None:
+            warnings.append("slice, orientation and fov apply to 2D sequences only; this 3D sequence is simulated on the whole phantom")
+    else:
+        parenchyma = [fractions[n] for n in PARENCHYMA if n in fractions]
+        try:
+            maps_xyz, applied = cut_slab(maps_xyz, phantom_fov, prescription or SlicePrescription(),
+                                         brain=sum(parenchyma) if parenchyma else None)
+        except SliceError as error:
+            raise SimulationError(str(error)) from error
     unique = list(dict.fromkeys(entries[name] for name in names))
     spectra: dict[str, Result] = {}
     for index, yaml_text in enumerate(unique):
         def step(current: int, total: int, base: int = index) -> None:
             progress(base * total + current, len(unique) * total)
-        spectra[yaml_text] = simulate(seq_text, yaml_text, step)
+        spectra[yaml_text] = simulate_sequence(seq, yaml_text, step)
     first = spectra[unique[0]]
     offsets = first.spectrum[0]
     for result in spectra.values():
@@ -236,12 +336,13 @@ def simulate_tissues(seq_text: str, entries: dict[str, str], fractions: dict[str
     params = {yaml_text: _parameters(yaml_text)[0] for yaml_text in unique}
     tissue_z = np.stack([spectra[entries[n]].spectrum[1] for n in names]).astype(np.float64)
     pd = np.array([float(params[entries[n]].water_pool.f) for n in names])
-    # [T, nx, ny, nz] -> [T, nz, ny, nx], so one axial slice is contiguous in the stored file.
-    maps = np.stack([fractions[n] for n in names]).transpose(0, 3, 2, 1) * pd.reshape(-1, 1, 1, 1)
+    # [T, u, v, normal] -> [T, normal, v, u] (for the whole volume [T, nx, ny, nz] -> [T, nz, ny, nx]), so one plane is contiguous in the stored file.
+    maps = np.stack(maps_xyz).transpose(0, 3, 2, 1) * pd.reshape(-1, 1, 1, 1)
     chosen = [i for i, n in enumerate(names) if n in PARENCHYMA] or list(range(len(names)))
     weight = maps[chosen].reshape(len(chosen), -1).sum(axis=1)
     if weight.sum() <= 0:
-        raise SimulationError("the phantom has no proton density in its tissues; there is no Z-spectrum to report")
+        raise SimulationError("the simulated region holds no proton density in " + ("its gm or wm" if chosen != list(range(len(names))) else "its tissues")
+                              + "; there is no Z-spectrum to report" + ("; choose another slice or a larger fov" if applied else ""))
     z = (weight[:, None] * tissue_z[chosen]).sum(axis=0) / weight.sum()
     asym = mtr_asym(offsets, z)
     with_mt = next((params[entries[names[i]]] for i in chosen if params[entries[names[i]]].mt_pool is not None), params[entries[names[chosen[0]]]])
@@ -250,9 +351,10 @@ def simulate_tissues(seq_text: str, entries: dict[str, str], fractions: dict[str
     stats["tissues"] = names
     stats["meanOf"] = [names[i] for i in chosen]
     timing = {key: sum(r.timing.get(key, 0.0) for r in spectra.values()) for key in first.timing}
-    warnings = list(dict.fromkeys(w for r in spectra.values() for w in r.warnings))
+    timing["parseMs"] += parse_ms
+    warnings += list(dict.fromkeys(w for r in spectra.values() for w in r.warnings))
     return Result(spectrum=np.stack([offsets, z, asym]).astype(np.float32), stats=stats, timing=timing, warnings=warnings,
-                  tissue_z=tissue_z.astype(np.float32), tissue_maps=maps.astype(np.float32))
+                  tissue_z=tissue_z.astype(np.float32), tissue_maps=maps.astype(np.float32), slice=applied)
 
 
 def write_result(root: Path, key: str, result: Result, meta: dict) -> dict:

@@ -8,9 +8,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@pulseos/seq-service'
-import { SIM_PARTS, type SimPart } from '@pulseos/sim-protocol'
+import { parseSliceSettings, SIM_PARTS, SLICE_SETTING_KEYS, type SimPart } from '@pulseos/sim-protocol'
 import { ResultUnavailableError, SimRequestError } from '@pulseos/sim-service'
-import { SHAPE_HEADER, SIM_CANCEL_PATH, SIM_CONNECT_PATH, SIM_RESULT_PATH, SIM_RUN_PATH, SIM_STATE_PATH, type SimPanelState } from './routes.ts'
+import { SHAPE_HEADER, SIM_CANCEL_PATH, SIM_CONNECT_PATH, SIM_RESULT_PATH, SIM_RUN_PATH, SIM_SCOUT_PATH, SIM_STATE_PATH, type ScoutResponse, type SimPanelState } from './routes.ts'
 
 export * from './routes.ts'
 
@@ -85,16 +85,28 @@ export function apply(ctx: Context): void {
     const session = sessionOf(url)
     if (session instanceof Response) return session
     const rev = url.searchParams.get('rev')
+    let settings
+    try {
+      settings = parseSliceSettings(Object.fromEntries(SLICE_SETTING_KEYS.map(key => [key, url.searchParams.get(key)])))
+    } catch (error) {
+      return problem(400, (error as Error).message)
+    }
     const job = await sim.run(session, {
       ...(rev === null || rev === '' || rev === 'latest' ? {} : { rev: Number(rev) }),
       ...(url.searchParams.get('engine') ? { engine: url.searchParams.get('engine')! } : {}),
       ...(url.searchParams.get('phantom') ? { phantom: url.searchParams.get('phantom')! } : {}),
       ...(url.searchParams.get('params') ? { params: url.searchParams.get('params')! } : {}),
-      author: 'user', cause: 'simulated from the panel',
+      settings, author: 'user', cause: 'simulated from the panel',
     })
     void job.done.catch(() => undefined)
     return json({ id: job.id }, 202)
   }, ['POST'])
+
+  route(SIM_SCOUT_PATH, async (url) => {
+    const scout = await sim.scout(url.searchParams.get('engine') || undefined, url.searchParams.get('phantom') || undefined)
+    const body: ScoutResponse = { engine: scout.engine, phantom: scout.phantom.id, dims: scout.phantom.dims, fov: scout.phantom.fov, resultKey: scout.resultKey, centres: scout.centres }
+    return json(body)
+  })
 
   route(SIM_CANCEL_PATH, async (url) => {
     const session = sessionOf(url)

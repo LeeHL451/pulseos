@@ -28,5 +28,6 @@
     ],
     "fieldStrengthT": 3
   },
+  "exchangePools": 6,
   "notes": "Upstream pulseq-cest-library file sim-library/Stanisz_3T/WM_3T_Stanisz2005_5pool_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
 }

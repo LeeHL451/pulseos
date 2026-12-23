@@ -20,5 +20,6 @@
     ],
     "fieldStrengthT": 3
   },
+  "exchangePools": 1,
   "notes": "Upstream pulseq-cest-library file sim-library/phantoms/l-arginin/L-arginin_3T_20mM_pH4_T1_1500ms_T2_1000ms_bmsim.yaml; not committed here (no upstream LICENSE), fetched by pnpm run sim-library:sync."
 }

@@ -1,7 +1,7 @@
 /** Pixel mapping and signal envelopes of the Simulation page. */
 import { describe, expect, it } from 'vitest'
-import { busiestSlice, cestMap, linePeak, mtrAsym, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, voxelSpectrum, type TissueSpectra } from '../src/client/draw.ts'
-import { paramChoices, phantomChoices, shownRun, targetRev, type PartArray, type SimSnapshot } from '../src/client/store.ts'
+import { busiestSlice, cestMap, fitAspect, linePeak, mtrAsym, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, voxelAtPoint, voxelSpectrum, type TissueSpectra } from '../src/client/draw.ts'
+import { exchangeNote, isVolume, NO_SLICE, paramChoices, phantomChoices, shownRun, slicePicks, targetRev, type PartArray, type SimSnapshot } from '../src/client/store.ts'
 import type { SimPanelState } from '../src/routes.ts'
 
 const array = (values: [number, number][], rows: number, cols: number): PartArray => ({ rows, cols, data: new Float32Array(values.flat()) })
@@ -40,14 +40,16 @@ describe('signal', () => {
   })
 })
 
-const set = (id: string, phantoms: string[], implicit: boolean) => ({ id, phantoms, implicit }) as SimPanelState['paramSets'][number]
+const ids = (sets: { id: string }[]) => sets.map(s => s.id)
+
+const set = (id: string, phantoms: string[], implicit: boolean, exchangePools = 0) => ({ id, phantoms, implicit, exchangePools }) as SimPanelState['paramSets'][number]
 
 const run = (id: string, rev: number, phantom = 'tubes') => ({ id, rev, phantom, engine: 'mrzero' }) as SimPanelState['runs'][number]
 
 describe('store helpers', () => {
   const state = {
     runs: [run('a', 1), run('b', 2, 'brainweb-axial')], lastFailure: null, jobs: [], revisions: [],
-    engines: [{ id: 'mrzero', launcher: 'docker', status: 'stopped', error: null, info: null, phantoms: null, defaultPhantom: 'brainweb-axial' }],
+    engines: [{ id: 'mrzero', launcher: 'docker', status: 'stopped', error: null, setup: null, info: null, phantoms: null, defaultPhantom: 'brainweb-axial', exchange: false }],
     defaults: { engine: 'mrzero', phantom: 'brainweb-axial', params: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t' } }, paramSets: [],
   } as SimPanelState
 
@@ -73,7 +75,47 @@ describe('store helpers', () => {
 
   it('offers sets for the phantom first, then single-entry sets, and none made for another phantom', () => {
     const sets = { ...state, paramSets: [set('a', ['tubes'], false), set('e', [], true), set('b', ['brainweb-axial'], false), set('c', ['tubes'], false)] } as SimPanelState
-    expect(paramChoices(sets, 'tubes').map(s => s.id)).toEqual(['a', 'c', 'e'])
+    const choices = paramChoices(sets, 'tubes', sets.engines[0], false, 'a')
+    expect(choices.sets.map(s => s.id)).toEqual(['a', 'c', 'e'])
+  })
+
+  describe('MT/CEST sets', () => {
+    const pools = { ...state, paramSets: [set('plain', [], false), set('cest', [], false, 3), set('w', [], true), set('arginine', [], true, 1), set('other', ['voxel'], true, 2)] } as SimPanelState
+    const waterOnly = pools.engines[0]!
+    const exchange = { ...waterOnly, id: 'bmc', exchange: true }
+
+    it('hides them under an engine that simulates the water pool only, and counts the ones for the phantom', () => {
+      const choices = paramChoices(pools, 'tubes', waterOnly, false, 'plain')
+      expect(ids(choices.sets)).toEqual(['plain', 'w'])
+      expect(choices.waterOnly).toEqual([])
+      expect(choices.exchangeCount).toBe(2)
+    })
+
+    it('lists them in their own group once revealed, in picker order', () => {
+      const choices = paramChoices(pools, 'tubes', waterOnly, true, 'plain')
+      expect(ids(choices.sets)).toEqual(['plain', 'w'])
+      expect(ids(choices.waterOnly)).toEqual(['cest', 'arginine'])
+    })
+
+    it('always lists the chosen set, even a hidden one, and only that one', () => {
+      const choices = paramChoices(pools, 'tubes', waterOnly, false, 'arginine')
+      expect(ids(choices.waterOnly)).toEqual(['arginine'])
+      expect(choices.exchangeCount).toBe(2)
+    })
+
+    it('keeps everything in one plain list under an engine that simulates exchange', () => {
+      const choices = paramChoices(pools, 'tubes', exchange, false, 'plain')
+      expect(ids(choices.sets)).toEqual(['plain', 'cest', 'w', 'arginine'])
+      expect(choices.waterOnly).toEqual([])
+      expect(choices.exchangeCount).toBe(0)
+    })
+
+    it('notes what the engine ignores only for a chosen set that has pools', () => {
+      expect(exchangeNote(pools, waterOnly, 'arginine')).toBe('water pool only · 1 MT/CEST pool ignored')
+      expect(exchangeNote(pools, waterOnly, 'cest')).toBe('water pool only · 3 MT/CEST pools ignored')
+      expect(exchangeNote(pools, waterOnly, 'plain')).toBeNull()
+      expect(exchangeNote(pools, exchange, 'cest')).toBeNull()
+    })
   })
 
   it('offers an engine\'s own default phantom before it has started', () => {
@@ -150,5 +192,54 @@ describe('voxels of a 3D spectral run', () => {
     expect(asym[2]).toBeCloseTo(0.1)
     expect(asym[1]).toBe(0)
     expect(Number.isNaN(asym[3]!)).toBe(true)
+  })
+})
+
+describe('a one-slice result', () => {
+  // Coronal slice of 4 x 3 voxels: maps [T=1, nz=1, ny=3, nx=4], tissue weight 1 in the voxel (x=3, y=0) only.
+  const data = new Float32Array(12)
+  data[3] = 1
+  const parts: TissueSpectra = {
+    tissues: { rows: 1, cols: 2, data: new Float32Array([0.9, 0.5]) },
+    maps: { rows: 1, cols: 1, shape: [1, 1, 3, 4], data },
+  }
+  const spectrum = spectrumOf({ rows: 3, cols: 2, data: new Float32Array([0, 1, 0, 0, 0, 0]) })
+
+  it('reads its grid from the maps shape, whatever the orientation', () => {
+    const map = cestMap(spectrum, parts, 0, 1, 'z')
+    expect([map.nx, map.ny]).toEqual([4, 3])
+    expect(map.values[3]).toBeCloseTo(0.5)
+    expect(busiestSlice(parts, [])).toBe(0)
+    expect(voxelSpectrum(spectrum, parts, [3, 0, 0])).toBeDefined()
+    expect(voxelSpectrum(spectrum, parts, [0, 0, 0])).toBeUndefined()
+  })
+
+  it('draws at the slice aspect and names the voxel under the pointer, with row 0 at the bottom', () => {
+    // 216 x 180 mm (1.2) in a 400 x 300 box is limited by the height; in a 400 x 400 box by the width.
+    expect(fitAspect({ width: 400, height: 300 }, 216 / 180)).toEqual({ width: 360, height: 300 })
+    expect(fitAspect({ width: 400, height: 400 }, 216 / 180)).toEqual({ width: 400, height: 333 })
+    expect(fitAspect({ width: 400, height: 100 }, 216 / 180)).toEqual({ width: 120, height: 100 })
+    expect(fitAspect({ width: 400, height: 300 }, 1)).toEqual({ width: 300, height: 300 })
+    expect(fitAspect({ width: -8, height: 300 }, 1)).toEqual({ width: 0, height: 0 })
+    const canvas = { width: 400, height: 300 }
+    expect(voxelAtPoint({ nx: 4, ny: 3 }, { x: 399, y: 299 }, canvas)).toEqual([3, 0])
+    expect(voxelAtPoint({ nx: 4, ny: 3 }, { x: 0, y: 0 }, canvas)).toEqual([0, 2])
+    expect(voxelAtPoint({ nx: 4, ny: 3 }, { x: 400, y: 10 }, canvas)).toBeUndefined()
+  })
+})
+
+const info = (dims: [number, number, number]) => ({ id: 'p', dims }) as Parameters<typeof isVolume>[0]
+
+describe('slice picks', () => {
+  it('re-run a record with the settings it had, and with none when it had none', () => {
+    expect(slicePicks({ slice: -3.5, orientation: 'coronal', fov: 120, noise: 0.1 })).toEqual({ slice: -3.5, orientation: 'coronal', fov: [120, 120], offset: null, slices: null, spacing: null })
+    expect(slicePicks({ fov: [120, 90], offset: [4, -2], slices: 3, spacing: 5 })).toEqual({ slice: null, orientation: null, fov: [120, 90], offset: [4, -2], slices: 3, spacing: 5 })
+    expect(slicePicks({})).toEqual(NO_SLICE)
+  })
+
+  it('are offered only for a phantom the engine lists with more than one slice', () => {
+    expect(isVolume(info([108, 108, 90]))).toBe(true)
+    expect(isVolume(info([64, 64, 1]))).toBe(false)
+    expect(isVolume(undefined)).toBe(false)
   })
 })

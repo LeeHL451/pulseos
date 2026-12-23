@@ -10,12 +10,12 @@ const sha256Hex = (text: string) => createHash('sha256').update(text).digest('he
 export const yamlText = (t1: number) => `water_pool: {f: 1.0, t1: ${t1}, t2: 0.1}\nb0: 3\n`
 
 export function pulseosMeta(id: string, overrides: Partial<EntryMeta> = {}): EntryMeta {
-  return { id, title: `Entry ${id}`, source: { kind: 'pulseos' }, references: [], appliesTo: { tissues: [id] }, ...overrides }
+  return { id, title: `Entry ${id}`, source: { kind: 'pulseos' }, references: [], appliesTo: { tissues: [id] }, exchangePools: 0, ...overrides }
 }
 
 export function upstreamMeta(id: string, yaml: string, overrides: Partial<EntryMeta> = {}): EntryMeta {
   return {
-    id, title: `Upstream ${id}`, references: [{ citation: 'A paper', doi: '10.1/x' }], appliesTo: { tissues: [id] },
+    id, title: `Upstream ${id}`, references: [{ citation: 'A paper', doi: '10.1/x' }], appliesTo: { tissues: [id] }, exchangePools: 0,
     source: { kind: 'upstream', repo: 'kherz/pulseq-cest-library', commit: 'a'.repeat(40), path: `sim-library/${id}.yaml`, sha256: sha256Hex(yaml) },
     ...overrides,
   }

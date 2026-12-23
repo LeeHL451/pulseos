@@ -92,3 +92,69 @@ def small_brain(directory: Path) -> Path:
     maps["tissue_fat"] = np.zeros((6, 6, 2), np.float32)
     np.savez_compressed(directory / "brainweb-3d.npz", FOV=np.array([0.012, 0.012, 0.004], np.float32), **maps)
     return directory
+
+
+def readout_seq(path: Path, offsets: list[float] = (-300.0, -2.0, 0.0, 3.5), kz: list[int] | None = None, slices: int = 1, nx: int = 16,
+                arbitrary_blip: bool = False, single_shot_kz: bool = False, z_spoiler_after_adc: bool = False) -> str:
+    """The CEST preparation of :func:`cest_seq` followed per offset by a slice-selective excitation and a gradient-echo readout.
+
+    ``kz`` lists the kz phase-encode step of each offset (a z blip before the readout; none when omitted, a 2D sequence);
+    ``arbitrary_blip`` writes the z blip as an arbitrary gradient instead of a trapezoid;
+    ``slices`` > 1 excites that many slices per offset by shifting the RF frequency and reads each out, as multi-slice 2D does;
+    ``single_shot_kz`` blips kz twice inside the one ADC of each offset (single-shot 3D: the same z moment at every ADC);
+    ``z_spoiler_after_adc`` puts a z spoiler in the readout block after the ADC has stopped sampling (still 2D).
+    """
+    import pypulseq as pp
+
+    system = pp.Opts(max_grad=40, grad_unit="mT/m", max_slew=130, slew_unit="T/m/s", rf_ringdown_time=0, rf_dead_time=0)
+    seq = pp.Sequence(system)
+    sat = pp.make_block_pulse(flip_angle=2 * np.pi * 1.0 * GAMMA_HZ_PER_UT * 0.1, duration=0.1, system=system)
+    spoiler = pp.make_trapezoid(channel="z", amplitude=0.8 * system.max_grad, duration=4.5e-3, rise_time=1e-3, system=system)
+    rf, gz, gz_reph = pp.make_sinc_pulse(flip_angle=np.radians(10), duration=1e-3, slice_thickness=5e-3, apodization=0.5,
+                                         time_bw_product=4, system=system, return_gz=True)
+    gx = pp.make_trapezoid(channel="x", flat_area=nx / 0.2, flat_time=2e-3, system=system)
+    adc = pp.make_adc(num_samples=nx, duration=gx.flat_time, delay=gx.rise_time, system=system)
+    pre = pp.make_trapezoid(channel="x", area=-gx.area / 2, duration=1e-3, system=system)
+    for i, ppm in enumerate(offsets):
+        seq.add_block(pp.make_delay(0.2))
+        sat.freq_offset = ppm * GAMMA_HZ_PER_UT * B0
+        seq.add_block(sat)
+        seq.add_block(spoiler)
+        for s in range(slices):
+            rf.freq_offset = gz.amplitude * 5e-3 * (s - (slices - 1) / 2) * 2
+            seq.add_block(rf, gz)
+            seq.add_block(gz_reph, pre)
+            if kz is not None:
+                area = kz[i] * 100.0
+                blip = (pp.make_extended_trapezoid_area(channel="z", grad_start=0, grad_end=0, area=area, system=system)[0] if arbitrary_blip
+                        else pp.make_trapezoid(channel="z", area=area, duration=1e-3, system=system))
+                seq.add_block(blip)
+            if single_shot_kz:
+                # Two 0.2 ms kz blips of 20 1/m at 0.6 and 1.4 ms, inside the 2 ms the ADC samples.
+                start, top = gx.rise_time + 0.5e-3, 1e5
+                times = np.array([0.0, start, start + 1e-4, start + 2e-4, start + 3e-4, start + 8e-4, start + 9e-4, start + 1e-3, start + 1.1e-3])
+                blips = pp.make_extended_trapezoid(channel="z", amplitudes=np.array([0, 0, top, top, 0, 0, top, top, 0]), times=times, system=system)
+                seq.add_block(gx, adc, blips)
+            elif z_spoiler_after_adc:
+                after = pp.make_trapezoid(channel="z", area=200.0, duration=1e-3, delay=gx.rise_time + gx.flat_time + gx.fall_time, system=system)
+                seq.add_block(gx, adc, after)
+            else:
+                seq.add_block(gx, adc)
+    seq.set_definition("offsets_ppm", list(offsets) if slices == 1 else [o for o in offsets for _ in range(slices)])
+    seq.set_definition("M0_offset", offsets[0])
+    seq.set_definition("B0", B0)
+    seq.write(str(path))
+    return path.read_text()
+
+
+def layered_brain(directory: Path) -> Path:
+    """An 8 x 6 x 6 voxel brain of 2 mm voxels (fov 16 x 12 x 12 mm): wm in z planes 0-2, gm in plane 3, csf elsewhere, and csf all round."""
+    directory.mkdir(parents=True, exist_ok=True)
+    shape = (8, 6, 6)
+    wm, gm = np.zeros(shape, np.float32), np.zeros(shape, np.float32)
+    wm[1:7, 1:5, 0:3] = 1
+    gm[1:7, 1:5, 3] = 1
+    csf = (1 - wm - gm).astype(np.float32)
+    maps = {"tissue_wm": wm, "tissue_gm": gm, "tissue_csf": csf, "tissue_vessels": np.zeros(shape, np.float32), "tissue_fat": np.zeros(shape, np.float32)}
+    np.savez_compressed(directory / "brainweb-3d.npz", FOV=np.array([0.016, 0.012, 0.012], np.float32), **maps)
+    return directory

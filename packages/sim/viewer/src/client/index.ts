@@ -153,7 +153,7 @@ export function apply(ctx: Context): void {
         if (entry.type !== 'event') continue
         const type = String(entry.event.type)
         if (type === SIM_RUN_RECORD || type === SIM_FAILED_RECORD) { relevant = true; simulation = true }
-        else if (type === 'plugin:pulseos/revision') relevant = true
+        else if (type === 'plugin:pulseos/revision' || type === 'plugin:pulseos/sequence') relevant = true
         else if (type.startsWith('tool/') && JSON.stringify(entry.event.data).includes('"sim_')) {
           relevant = true
           simulation = true
